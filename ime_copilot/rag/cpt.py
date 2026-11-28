@@ -101,6 +101,9 @@ def find_code_mentions(pages: list[Page], ledger_codes: set[str]) -> list[CodeMe
             for m in _CODE.finditer(line):
                 code = m.group(1)
                 before = line[:m.start()]
+                if re.search(r"\[[^\]]*\(\s*$", before) or re.search(
+                        r"\b(?:id|npi|case|acct|account|mrn|provider)\s*(?:#|no\.?|number)?\s*:?\s*\(?\s*$", before, re.I):
+                    continue                                       # "[Name (24807)]", "Provider ID: 24807"
                 if code in ledger_codes:
                     out.append(CodeMention(code, page.page_no, line.strip()))
                     continue

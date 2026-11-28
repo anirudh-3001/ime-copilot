@@ -304,7 +304,7 @@ def test_question_naming_a_page_reads_that_page_and_its_header_pages():
              Page(page_no=1160, text="History and examination continued on the following page"),
              Page(page_no=1161, text="Assessment: Prognosis Fair. Progressing as expected."),
              Page(page_no=1162, text="Plan: trigger point injections"),
-             Page(page_no=1163, text="Electronically signed by Jane Roe, NP"),
+             Page(page_no=1163, text="J1885 Ketorolac injection [Roe, Jane (24807)]\nReviewed and signed by: Jane Roe, NP"),
              Page(page_no=1164, text="Date of Service 06/20/2024 next visit"),
              Page(page_no=1500, text="Unrelated billing statement")]
     seen = {}
@@ -313,10 +313,15 @@ def test_question_naming_a_page_reads_that_page_and_its_header_pages():
         if "PASSAGES" not in user:
             return "{}"
         seen["user"] = user
-        n = re.search(r"\[(\d+)\] \(p\. 1158,", user).group(1)
-        return json.dumps({"answer": f"The note is dated June 13, 2024 [{n}]."})
+        f = re.search(r"\[F(\d+)\] Page 1161 is part of one note", user).group(1)
+        return json.dumps({"answer": f"The note is dated June 13, 2024 and signed by Jane Roe, NP [F{f}].",
+                           "cpt_codes": ["24807"]})
     gw = Gateway(_settings(answer="gemma4:26b-a4b"), provider=FakeProvider(model))
     r = CaseQA(pages, [], gateway=gw, use_embeddings=False).ask(
         "What is the date of the 'Fair' prognosis note on p. 1161, and which provider wrote it?")
     assert all(f"(p. {n}," in seen["user"] for n in (1158, 1159, 1160, 1161, 1162, 1163))
-    assert r.method == "model" and "(p. 1158)" in r.answer
+    assert "runs from p. 1158 to p. 1163" in seen["user"]
+    assert "p. 1158 reads: For Date of Service Monday, June 13, 2024" in seen["user"]
+    assert "signed on p. 1163: Reviewed and signed by: Jane Roe, NP" in seen["user"]
+    assert r.method == "model" and "p. 1158" in r.answer and "p. 1163" in r.answer
+    assert "24807" not in {c.code for c in r.cpt_codes}          # a provider ID, not a CPT code

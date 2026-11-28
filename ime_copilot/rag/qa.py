@@ -149,6 +149,7 @@ class CaseQA:
         named = self._named_page_hits(question)
         if named:                     # "the note on p. 1161": read that page and the pages around it first
             hits = _merge_hits([named, hits], limit=len(named) + k)
+        note_facts = self._note_facts(question)
         searched = sorted({h.passage.page_no for h in hits})
         result = AskResult(question=question, answer=NOT_FOUND, method="extractive", searched_pages=searched,
                            warnings=list(self.notes))
@@ -159,10 +160,10 @@ class CaseQA:
         model_reply, llm_codes = None, []
         if self.gateway is not None and self.gateway.has_model("answer"):
             context = (history, overview, standalone)
-            model_reply = self._model_answer("answer", question, hits, result, context)
+            model_reply = self._model_answer("answer", question, hits, result, context, note_facts)
             if model_reply is None and self.gateway.has_model("answer_escalate"):
                 result.warnings.append("Local answer could not be verified; escalated to the second model.")
-                model_reply = self._model_answer("answer_escalate", question, hits, result, context)
+                model_reply = self._model_answer("answer_escalate", question, hits, result, context, note_facts)
                 if model_reply is not None:
                     result.method = "escalated"
 
@@ -190,7 +191,7 @@ class CaseQA:
             code = code.strip().upper()
             if code in in_doc:
                 why.setdefault(code, "named in the answer")
-            elif code and re.search(rf"(?<![\w.]){re.escape(code)}(?![\w])", seen_text):
+            elif code and re.search(rf"(?<![\w.(-]){re.escape(code)}(?![\w)-])", seen_text):
                 why.setdefault(code, "named in the answer")          # printed on a page the answer used
                 pages = [p for p in sorted(cited_pages | set(searched))
                          if p in self.pages_by_no and code in self.pages_by_no[p].text]
@@ -238,12 +239,44 @@ class CaseQA:
             for page in range(start, n):           # the header page first, then one passage of each page between
                 for passage in by_page.get(page, [])[:1]:
                     add(passage)
-            for page in self._note_rest(n):       # pages after: the signature passage, else the first one
+            for page in self._note_rest(n) or [n + 1]:  # pages after: the signature passage, else the first one
                 passages = by_page.get(page, [])
                 signed = [ps for ps in passages if _SIGNED.search(ps.text)]
                 for passage in (signed[-1:] or passages[:1]):
                     add(passage)
         return out
+
+    def _note_facts(self, question: str) -> list[dict]:
+        """For each page the question names: which note it belongs to, with that note's date-of-service
+        line and signature line copied from the pages (the date and author are rarely on the page itself)."""
+        facts = []
+        for n in [int(x) for x in re.findall(r"\b(?:p|pg|page)s?\.?\s*(\d{1,5})\b", question, re.IGNORECASE)][:3]:
+            if n not in self.pages_by_no:
+                continue
+            start = self._note_start(n)
+            rest = self._note_rest(n)
+            end = rest[-1] if rest else n
+            head = next((ln.strip() for ln in self.pages_by_no[start].text[:700].splitlines()
+                         if _NOTE_HEAD.search(ln)), None) if self._starts_note(start) else None
+            sign = None
+            for page in [n] + rest:
+                lines = [ln.strip() for ln in self.pages_by_no[page].text.splitlines()]
+                for i, ln in enumerate(lines):
+                    if _SIGNED.search(ln):
+                        extra = lines[i + 1] if i + 1 < len(lines) and len(ln.split()) <= 3 else ""
+                        sign = (page, (ln + " " + extra).strip() if extra else ln)
+            if not head and not sign:
+                continue
+            text = f"Page {n} is part of one note that runs from p. {start} to p. {end}."
+            sources = []
+            if head:
+                text += f" The note's header on p. {start} reads: {head}"
+                sources.append((start, head))
+            if sign:
+                text += f" The note is signed on p. {sign[0]}: {sign[1]}"
+                sources.append(sign)
+            facts.append({"text": text, "sources": sources})
+        return facts
 
     def _starts_note(self, page_no: int) -> bool:
         page = self.pages_by_no.get(page_no)
@@ -259,14 +292,14 @@ class CaseQA:
     def _note_rest(self, n: int, max_ahead: int = 8) -> list[int]:
         """Pages after n that belong to the same note, up to the signature page."""
         rest = []
+        if n in self.pages_by_no and _SIGNED.search(self.pages_by_no[n].text):
+            return rest                                   # the note ends (is signed) on page n itself
         for page in range(n + 1, n + max_ahead + 1):
             if page not in self.pages_by_no or self._starts_note(page):
                 break
             rest.append(page)
             if _SIGNED.search(self.pages_by_no[page].text):
                 break
-        if not rest and n + 1 in self.pages_by_no:
-            rest.append(n + 1)
         return rest
 
     # ------------------------------------------------------------------ search planning
@@ -288,8 +321,10 @@ class CaseQA:
         return (standalone if len(standalone) < 500 else question), searches
 
     # ------------------------------------------------------------------ model answer
-    def _model_answer(self, task: str, question: str, hits: list[Hit], result: AskResult, context=None):
+    def _model_answer(self, task: str, question: str, hits: list[Hit], result: AskResult, context=None,
+                      extra_facts=None):
         history, overview, standalone = context or ([], None, question)
+        all_facts = list(extra_facts or []) + self.facts
         searched = {h.passage.page_no for h in hits}
 
         def header(h: Hit) -> str:
@@ -298,7 +333,7 @@ class CaseQA:
             return f"(p. {h.passage.page_no}, {kind})"
         passages = "\n\n".join(f"[{i}] {header(h)}\n{h.passage.text}" for i, h in enumerate(hits, 1))
         codes_here = sorted({m.code for m in self.mentions if m.page_no in searched})
-        facts = "\n".join(f"[F{i}] {f['text']}" for i, f in enumerate(self.facts, 1)) or "none"
+        facts = "\n".join(f"[F{i}] {f['text']}" for i, f in enumerate(all_facts, 1)) or "none"
         convo = "\n".join(f"Q: {h['question']}\nA: {str(h.get('answer', ''))[:600]}" for h in history or [])
         q_line = question if standalone == question else f"{question}\n(Meaning: {standalone})"
         user = ((f"CASE OVERVIEW (background, don't cite):\n{overview[:4000]}\n\n" if overview else "")
@@ -326,7 +361,7 @@ class CaseQA:
             result.warnings.append("The answer appears to be cut off mid-sentence; ask again or ask more narrowly.")
             answer = answer.rstrip() + " …"
         not_found = normalize(answer).startswith(normalize(NOT_FOUND)[:40])
-        answer, sources, bad = _resolve_passage_markers(answer, hits, self.pages_by_no, self.facts)
+        answer, sources, bad = _resolve_passage_markers(answer, hits, self.pages_by_no, all_facts)
 
         # Older reply style (page + quote) is still accepted, with forgiving quote matching.
         for c in reply.get("citations") or []:
@@ -358,7 +393,7 @@ class CaseQA:
         result.warnings += span_notes
         cited_pages = {s.page for s in sources}
         cited_text = (" ".join(self.pages_by_no[p].text for p in cited_pages if p in self.pages_by_no) + " "
-                      + " ".join(h.passage.text for h in hits) + " " + " ".join(f["text"] for f in self.facts))
+                      + " ".join(h.passage.text for h in hits) + " " + " ".join(f["text"] for f in all_facts))
         missing = _unsupported_values(answer, cited_text)
         if missing:
             result.warnings.append("Check these in the source pages; they were not found in the cited text: "
