@@ -214,15 +214,22 @@ class CaseQA:
         table_rows = self.services if (not doi or earlier) else [x for x in self.services if not x.date_of_service
                                                                  or x.date_of_service >= doi]
         note_dates = {f["date"] for f in note_facts if f.get("date")}
+        one_visit = False
         if note_dates:                             # a question about one note: the lines billed for that visit
             visit_rows = [x for x in self.services if x.date_of_service in note_dates]
             if visit_rows:
-                table_rows = visit_rows
+                table_rows, one_visit = visit_rows, True
                 billed = {x.cpt for x in visit_rows}
                 why = {c: w for c, w in why.items() if c in billed or w == "named in the question"}
                 for code in billed:
                     why.setdefault(code, "billed for this visit")
-        result.cpt_codes = [CptRef(**vars(s)) for s in summarize(set(why), self.mentions, table_rows, why)]
+        summary = summarize(set(why), self.mentions, table_rows, why)
+        if one_visit:  # one visit: the pages of that visit's lines and note
+            note_pages = {p for f in note_facts if f.get("pages") for p in range(f["pages"][0], f["pages"][1] + 1)}
+            for c in summary:
+                c.pages = sorted({r.citation.page_no for r in table_rows if r.cpt == c.code}
+                                 | {m.page_no for m in self.mentions if m.code == c.code and m.page_no in note_pages})
+        result.cpt_codes = [CptRef(**vars(s)) for s in summary]
         if self.gateway:
             result.model_cost_usd = round(self.gateway.cost_usd - cost_before, 6)
         return result
@@ -249,10 +256,13 @@ class CaseQA:
             for passage in by_page.get(n, [])[:3]:
                 add(passage)
             start = self._note_start(n)
-            for page in range(start, n):           # the header page first, then one passage of each page between
-                for passage in by_page.get(page, [])[:1]:
+            for page in range(start, n):           # the header page (3 passages: it holds the subjective
+                for passage in by_page.get(page, [])[: (3 if page == start else 1)]:   # section), 1 of each page between
                     add(passage)
-            for page in self._note_rest(n) or [n + 1]:  # pages after: the signature passage, else the first one
+            rest = self._note_rest(n)
+            if not rest and not self._note_ends_on(n) and not self._starts_note(n + 1):
+                rest = [n + 1]                     # no note structure found: the next page may continue it
+            for page in rest:                     # pages after: the signature passage, else the first one
                 passages = by_page.get(page, [])
                 signed = [ps for ps in passages if _SIGNED.search(ps.text)]
                 for passage in (signed[-1:] or passages[:1]):
@@ -280,7 +290,9 @@ class CaseQA:
                         sign = (page, (ln + " " + extra).strip() if extra else ln)
             if not head and not sign:
                 continue
-            text = f"Page {n} is part of one note that runs from p. {start} to p. {end}."
+            text = (f"Page {n} is part of one note that runs from p. {start} to p. {end}. Describe that note "
+                    f"only from passages of pp. {start}-{end}; passages from other pages are other records, even "
+                    f"when they have the same date.")
             sources = []
             if head:
                 text += f" The note's header on p. {start} reads: {head}"
@@ -290,8 +302,12 @@ class CaseQA:
                 sources.append(sign)
             found = sorted(_dates(head)) if head else []
             date = f"{found[0][0]:04d}-{found[0][1]:02d}-{found[0][2]:02d}" if found else None
-            facts.append({"text": text, "sources": sources, "date": date})
+            facts.append({"text": text, "sources": sources, "date": date, "pages": (start, end)})
         return facts
+
+    def _note_ends_on(self, page_no: int) -> bool:
+        page = self.pages_by_no.get(page_no)
+        return bool(page and _SIGNED.search(page.text))
 
     def _starts_note(self, page_no: int) -> bool:
         page = self.pages_by_no.get(page_no)
@@ -342,10 +358,13 @@ class CaseQA:
         all_facts = list(extra_facts or []) + self.facts
         searched = {h.passage.page_no for h in hits}
 
+        ranges = [f["pages"] for f in extra_facts or [] if f.get("pages")]
+
         def header(h: Hit) -> str:
             page = self.pages_by_no.get(h.passage.page_no)
             kind = _PAGE_TYPE_LABEL.get(getattr(page, "page_type", "other") or "other", "record")
-            return f"(p. {h.passage.page_no}, {kind})"
+            other = ranges and not any(a <= h.passage.page_no <= b for a, b in ranges)
+            return f"(p. {h.passage.page_no}, {kind}{', a different record' if other else ''})"
         passages = "\n\n".join(f"[{i}] {header(h)}\n{h.passage.text}" for i, h in enumerate(hits, 1))
         codes_here = sorted({m.code for m in self.mentions if m.page_no in searched})
         facts = "\n".join(f"[F{i}] {f['text']}" for i, f in enumerate(all_facts, 1)) or "none"

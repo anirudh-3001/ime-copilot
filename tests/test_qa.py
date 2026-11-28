@@ -349,3 +349,24 @@ def test_question_about_one_note_shows_only_that_visits_billed_lines():
     codes = {c.code: c for c in r.cpt_codes}
     assert set(codes) == {"20553"}                          # 99214 wasn't billed on that visit
     assert codes["20553"].billed_lines == 1 and codes["20553"].first_date == "2024-03-27"
+    assert codes["20553"].pages == [50]
+
+
+def test_page_after_a_signed_note_is_a_different_record():
+    from ime_copilot.schemas import Page
+    pages = [Page(page_no=1181, text="For Date of Service Wednesday, March 27, 2024: Neck pain: 5/10. Back pain: lower 5-6/10"),
+             Page(page_no=1186, text="Plan: TPI in 1-2 weeks. Reviewed and signed by: Jane Roe, NP"),
+             Page(page_no=1187, text="For Date of Service Wednesday, March 27, 2024: chiropractic note pain diagram 2 | Back Right Lumbar")]
+    seen = {}
+
+    def model(name, user):
+        if "PASSAGES" in user:
+            seen["user"] = user
+        return json.dumps({"answer": "Not used."})
+    gw = Gateway(_settings(answer="gemma4:26b-a4b"), provider=FakeProvider(model))
+    qa = CaseQA(pages, [], gateway=gw, use_embeddings=False)
+    assert [h.passage.page_no for h in qa._named_page_hits("the note on p. 1186")] == [1186, 1181]
+    qa.ask("What was the pain level and plan in the note on p. 1186?")
+    assert "runs from p. 1181 to p. 1186" in seen["user"]
+    if "(p. 1187," in seen["user"]:
+        assert "(p. 1187, " in seen["user"] and "a different record)" in seen["user"]
