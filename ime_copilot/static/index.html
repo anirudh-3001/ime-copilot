@@ -97,6 +97,23 @@
   @media (prefers-color-scheme: dark) { .q, .btn:not(.ghost) { color:#10161d; } }
   .a { background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:16px 18px; box-shadow:var(--shadow); }
   .a .text { white-space:pre-wrap; }
+  .a .answer { font-size:15px; line-height:1.6; }
+  .a .answer p { margin:0 0 10px; }
+  .a .answer p.lead { font-size:16px; font-weight:500; padding:10px 12px; border-left:3px solid var(--accent);
+    background:var(--accent-soft); border-radius:0 8px 8px 0; }
+  .a .answer h3 { font-size:13px; text-transform:uppercase; letter-spacing:.05em; color:var(--muted); margin:16px 0 6px; }
+  .a .answer ul, .a .answer ol { margin:4px 0 10px; padding-left:22px; }
+  .a .answer li { margin:4px 0; }
+  .a .answer li > ul, .a .answer li > ol { margin:4px 0 2px; }
+  .a .answer b { font-weight:650; }
+  details.fold { border-top:1px solid var(--line); margin-top:12px; padding-top:8px; }
+  details.fold > summary { cursor:pointer; font-size:12px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted);
+    font-weight:600; padding:2px 0 6px; }
+  details.fold > summary .count { display:inline-block; min-width:18px; padding:0 6px; margin-left:4px; border-radius:999px;
+    background:var(--sunk); color:var(--text); text-align:center; letter-spacing:0; }
+  details.fold.notes ul { margin:2px 0 4px; padding-left:20px; font-size:13px; color:var(--warn); }
+  table.cpt td { padding:6px 8px; } .src .quote { color:var(--text); }
+  .copy-ans { padding:3px 10px; font-size:12px; margin-left:auto; }
   .pg { display:inline-block; padding:0 6px; margin:0 1px; border-radius:6px; background:var(--accent-soft); color:var(--accent);
     font-size:12.5px; font-weight:600; border:0; line-height:1.6; vertical-align:baseline; white-space:nowrap; }
   .pg:hover { outline:1px solid var(--accent); }
@@ -452,6 +469,12 @@ async function ask(q) {
       headers: {'Content-Type': 'application/json'}, body: JSON.stringify({question: q, history: hist.slice(-3)})});
     hist.push({question: q, answer: d.answer});
     el.querySelector('.a').innerHTML = answerHtml(d, (performance.now() - t0) / 1000);
+    const cp = el.querySelector('.copy-ans');
+    if (cp) cp.onclick = async () => {
+      const plain = d.answer.replace(/\*\*/g, '') + (d.cpt_codes.length ? '\n\nCPT: ' + d.cpt_codes.map(c => c.code).join(', ') : '');
+      try { await navigator.clipboard.writeText(plain); cp.textContent = 'Copied'; } catch (e) { cp.textContent = 'Copy failed'; }
+      setTimeout(() => cp.textContent = 'Copy', 1500);
+    };
     el.querySelectorAll('.pg').forEach(b => b.onclick = () => openPage(caseId, +b.dataset.page, b.dataset.quote));
   } catch (e) {
     el.querySelector('.a').innerHTML = `<div class="warning">${esc(e.message)}</div>`;
@@ -463,27 +486,29 @@ async function ask(q) {
 function pageBtn(n, quote) { return `<button class="pg" data-page="${n}" data-quote="${esc(quote || '')}">p. ${n}</button>`; }
 
 function answerHtml(d, secs) {
-  const quoteFor = {}; d.sources.forEach(s => { if (!quoteFor[s.page]) quoteFor[s.page] = s.quote; });
-  const text = esc(d.answer)
-    .replace(/\(\s*p(?:age|g)?\.?\s*(\d{1,5})\s*\)/gi, (m, n) => pageBtn(n, quoteFor[n]))
-    .replace(/(^|[^>])\bp\.\s*(\d{1,5})\b/g, (m, pre, n) => pre + pageBtn(n, quoteFor[n]));
-  const cpt = d.cpt_codes.length ? `<h4>Related CPT / HCPCS codes</h4><div class="tablewrap"><table><thead><tr><th>Code</th><th>Type</th><th>Billed</th><th>Dates</th><th>Pages</th></tr></thead><tbody>` +
-    d.cpt_codes.map(c => `<tr><td class="code">${esc(c.code)}</td><td>${esc(c.category)}</td>
-      <td class="num">${c.billed_lines ? `${c.billed_lines} line${c.billed_lines > 1 ? 's' : ''} · ${c.units} unit${c.units > 1 ? 's' : ''}<br><b>${money(c.billed_total)}</b>` : '<span class="muted">mentioned only</span>'}</td>
-      <td class="num">${c.first_date ? esc(c.first_date) + (c.last_date && c.last_date !== c.first_date ? ' to ' + esc(c.last_date) : '') : '-'}</td>
-      <td>${c.pages.slice(0, 8).map(p => pageBtn(p)).join('')}${c.pages.length > 8 ? ` <span class="muted">+${c.pages.length - 8}</span>` : ''}</td></tr>`).join('') +
-    '</tbody></table></div>' : '';
-  const src = d.sources.length ? `<h4>Sources (quoted from the file)</h4>` +
-    d.sources.map(s => `<div class="src">${pageBtn(s.page, s.quote)}<div>“${esc(s.quote)}”</div></div>`).join('') : '';
   const methods = {
     model: ['ok', 'Verified against the file'], escalated: ['ok', 'Verified (second model)'],
     extractive: ['warn', 'Matching passages (no model)'], unverified: ['warn', 'Not verified: showing passages'] };
   const [cls, label] = methods[d.method] || ['warn', d.method];
-  const warns = d.warnings.map(w => `<div class="warning">${esc(w)}</div>`).join('');
-  return `<div class="text">${text}</div>${cpt}${src}${warns}
+  const body = (d.method === 'model' || d.method === 'escalated')
+    ? `<div class="md answer">${mdLite(d.answer, d.sources, {lead: true})}</div>`
+    : `<div class="answer text">${withPages(d.answer, d.sources)}</div>`;
+  const cpt = d.cpt_codes.length ? `<details class="fold" open><summary>Related CPT / HCPCS codes <span class="count">${d.cpt_codes.length}</span></summary>
+    <div class="tablewrap"><table class="cpt"><thead><tr><th>Code</th><th>Type</th><th>Billed</th><th>Dates</th><th>Pages</th></tr></thead><tbody>` +
+    d.cpt_codes.map(c => `<tr><td class="code">${esc(c.code)}</td><td>${esc(c.category)}</td>
+      <td class="num">${c.billed_lines ? `<b>${money(c.billed_total)}</b><div class="muted small">${c.billed_lines} line${c.billed_lines > 1 ? 's' : ''} · ${c.units} unit${c.units > 1 ? 's' : ''}</div>` : '<span class="muted">mentioned only</span>'}</td>
+      <td class="num">${c.first_date ? esc(c.first_date) + (c.last_date && c.last_date !== c.first_date ? `<div class="muted small">to ${esc(c.last_date)}</div>` : '') : '–'}</td>
+      <td>${c.pages.slice(0, 4).map(p => pageBtn(p)).join('')}${c.pages.length > 4 ? ` <span class="muted small">+${c.pages.length - 4}</span>` : ''}</td></tr>`).join('') +
+    '</tbody></table></div></details>' : '';
+  const src = d.sources.length ? `<details class="fold"><summary>Sources quoted from the file <span class="count">${d.sources.length}</span></summary>` +
+    d.sources.map(s => `<div class="src">${pageBtn(s.page, s.quote)}<div class="quote">“${esc(s.quote)}”</div></div>`).join('') + '</details>' : '';
+  const warns = d.warnings.length ? `<details class="fold notes" ${d.method === 'model' ? '' : 'open'}><summary>Checks and notes <span class="count">${d.warnings.length}</span></summary>
+    <ul>${d.warnings.map(w => `<li>${esc(w)}</li>`).join('')}</ul></details>` : '';
+  return `${body}${cpt}${src}${warns}
     <div class="badges"><span class="badge ${cls}">${esc(label)}</span>
       ${d.model ? `<span>${esc(d.model)}</span>` : ''}<span>${secs.toFixed(1)} s</span>
-      <span>searched pages ${esc(d.searched_pages.join(', '))}</span></div>`;
+      <span title="${esc(d.searched_pages.join(', '))}">${d.searched_pages.length} pages searched</span>
+      <button class="btn ghost copy-ans" title="Copy the answer as text">Copy</button></div>`;
 }
 
 /* page viewer */
@@ -622,23 +647,47 @@ function withPages(text, sources) {
                   .replace(/(^|[^>])\bp\.\s*(\d{1,5})\b/g, (m, pre, n) => pre + pageBtn(n, quoteFor[n]));
 }
 
-function mdLite(text, sources) {
-  // headings (## ), bullets (- ), bold (**x**), paragraphs; page markers become buttons
-  const lines = String(text || '').split('\n');
-  let html = '', list = false, para = [];
-  const flushPara = () => { if (para.length) { html += `<p>${para.join(' ')}</p>`; para = []; } };
-  const inline = t => withPages(t, sources).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>');
+function mdLite(text, sources, opts = {}) {
+  // Markdown subset: ## headings, - / * / 1. lists (nested by indentation), **bold**, *italic*,
+  // paragraphs. Page references become page buttons. opts.lead: first paragraph styled as the short answer.
+  const lines = String(text || '').replace(/\r/g, '').split('\n');
+  let html = '', para = [], firstPara = true;
+  const stack = [];                                   // open lists: {indent, tag}
+  const inline = t => withPages(t, sources)
+    .replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/(^|[^*])\*([^*\s][^*]*?)\*(?!\*)/g, '$1<i>$2</i>');
+  const flushPara = () => {
+    if (!para.length) return;
+    const cls = opts.lead && firstPara && !html ? ' class="lead"' : '';
+    html += `<p${cls}>${para.join(' ')}</p>`; para = []; firstPara = false;
+  };
+  const closeLists = (toIndent = -1) => {
+    while (stack.length && stack[stack.length - 1].indent > toIndent) html += `</li></${stack.pop().tag}>`;
+  };
   for (const raw of lines) {
+    const indent = raw.match(/^\s*/)[0].replace(/\t/g, '    ').length;
     const line = raw.trim();
-    const h = line.match(/^#{1,4}\s+(.*)$/), li = line.match(/^[-*•]\s+(.*)$/);
-    if (h || !line || !li) { if (list) { html += '</ul>'; list = false; } }
-    if (h) { flushPara(); html += `<h3>${inline(h[1].replace(/\*\*/g, ''))}</h3>`; }
-    else if (li) { flushPara(); if (!list) { html += '<ul>'; list = true; } html += `<li>${inline(li[1])}</li>`; }
-    else if (!line) flushPara();
-    else para.push(inline(line));
+    const h = line.match(/^#{1,4}\s+(.*)$/);
+    const li = line.match(/^(?:[-*•]|(\d{1,2})[.)])\s+(.*)$/);
+    if (!line) { flushPara(); continue; }
+    if (h) { flushPara(); closeLists(); html += `<h3>${inline(h[1].replace(/\*\*/g, ''))}</h3>`; continue; }
+    if (li) {
+      flushPara();
+      const tag = li[1] ? 'ol' : 'ul';
+      const top = stack[stack.length - 1];
+      if (!top || indent > top.indent) { html += `<${tag}><li>`; stack.push({indent, tag}); }
+      else {
+        closeLists(indent);
+        const cur = stack[stack.length - 1];
+        if (cur && cur.indent === indent) html += '</li><li>';
+        else { html += `<${tag}><li>`; stack.push({indent, tag}); }
+      }
+      html += inline(li[2]);
+      continue;
+    }
+    if (stack.length) { html += ' ' + inline(line); continue; }   // continuation of a list item
+    para.push(inline(line));
   }
-  if (list) html += '</ul>';
-  flushPara();
+  flushPara(); closeLists();
   return html;
 }
 
