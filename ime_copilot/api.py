@@ -225,6 +225,39 @@ def prepare_rating(case_id: str, tab: str, refresh_findings: bool = Body(False, 
     return {"status": "working"}
 
 
+@app.get("/cases/{case_id}/pages/{page_no}/image", dependencies=[Depends(require_key)])
+def page_image(case_id: str, page_no: int):
+    """The page as it looks in the uploaded PDF (PNG, rendered once and cached)."""
+    from fastapi.responses import FileResponse
+    from .page_images import RenderError, case_page_image
+    case = _case_or_404(case_id)
+    if not 1 <= page_no <= (case.get("page_count") or 0) + 10000:
+        raise HTTPException(status_code=404, detail="Page not found.")
+    try:
+        return FileResponse(case_page_image(settings(), case_id, page_no), media_type="image/png",
+                            headers={"Cache-Control": "private, max-age=86400"})
+    except RenderError as err:
+        raise HTTPException(status_code=503, detail=str(err))
+
+
+@app.get("/guides/{library}/pages/{gid}/image", dependencies=[Depends(require_key)])
+def guide_page_image(library: str, gid: int):
+    """A page of the reference library as it looks in its PDF."""
+    from fastapi.responses import FileResponse
+    from .guides import LIBRARIES, load_library
+    from .page_images import RenderError, guide_page_image as render
+    if library not in LIBRARIES:
+        raise HTTPException(status_code=404, detail="Unknown library.")
+    page = next((p for p in load_library(settings(), library) if p["gid"] == gid), None)
+    if page is None:
+        raise HTTPException(status_code=404, detail="Page not found.")
+    try:
+        return FileResponse(render(settings(), library, page), media_type="image/png",
+                            headers={"Cache-Control": "private, max-age=86400"})
+    except RenderError as err:
+        raise HTTPException(status_code=503, detail=str(err))
+
+
 @app.get("/guides/{library}/pages/{gid}", dependencies=[Depends(require_key)])
 def guide_page(library: str, gid: int) -> dict:
     """One page of the reference library (for the page viewer)."""

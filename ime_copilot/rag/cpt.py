@@ -43,6 +43,8 @@ _CATEGORIES: list[tuple[str, str, str, tuple[str, ...]]] = [
     ("80047", "89398", "Laboratory / pathology", ("lab", "urine", "drug screen", "blood test", "toxicology")),
     ("90785", "90899", "Psychiatry / psychotherapy", ("psych", "counsel", "therapy session")),
     ("96360", "96549", "Infusion / injection (drug administration)", ("infusion", "injection")),
+    ("29000", "29799", "Casting / strapping / splinting", ("cast", "strapping", "splint", "taping", "kinesio")),
+    ("64400", "64530", "Nerve block injection", ("nerve block", "block", "injection")),
     ("10004", "69990", "Surgery / procedure", ("surgery", "surgical", "procedure", "operative", "fusion")),
     ("00100", "01999", "Anesthesia", ("anesthesia", "sedation")),
 ]

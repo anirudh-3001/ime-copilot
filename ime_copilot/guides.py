@@ -141,10 +141,12 @@ def build_libraries(settings, progress=None, workers: int | None = None) -> dict
             reader = PdfReader(str(f))
             n = len(reader.pages)
             todo = []
+            can_ocr = tesseract_available()
             for i in range(1, n + 1):
-                if (fh, i) in old:
-                    pages.append(old[(fh, i)])
-                    continue
+                cached = old.get((fh, i))
+                if cached and (len(cached["text"]) >= MIN_TEXT or cached.get("ocr") or not can_ocr):
+                    pages.append(cached)
+                    continue                      # (a page saved empty before OCR was installed is read again)
                 try:
                     text = (reader.pages[i - 1].extract_text() or "").strip()
                 except Exception:  # noqa: BLE001
@@ -169,8 +171,17 @@ def build_libraries(settings, progress=None, workers: int | None = None) -> dict
                 fo.write(json.dumps(d) + "\n")
         counts[name] = len(pages)
         if progress:
-            progress(f"{folder}: {len(pages)} pages from {len(files)} file(s)")
+            progress(f"{folder}: {len(pages)} pages from {len(files)} file(s), "
+                     f"{text_coverage(pages):.0%} with readable text")
+            if pages and text_coverage(pages) < 0.5 and not tesseract_available():
+                progress(f"  WARNING: most {folder} pages are scans and Tesseract isn't installed, so they have "
+                         "no text. Run 'brew install tesseract poppler', then 'python -m ime_copilot guides' again.")
     return counts
+
+
+def text_coverage(pages: list[dict]) -> float:
+    """Share of pages that have readable text (0..1)."""
+    return (sum(1 for p in pages if len(p.get("text", "").split()) >= 20) / len(pages)) if pages else 0.0
 
 
 def load_library(settings, name: str) -> list[dict]:

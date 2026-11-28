@@ -14,10 +14,12 @@ Two parts:
 from __future__ import annotations
 
 import json
+import re
 from collections import Counter
 from pathlib import Path
 
 from .db import get_case, get_ledger, get_pages
+from .extract.questions import is_admin_instruction
 from .rag.cpt import category
 
 DETAIL_LABELS = [
@@ -105,6 +107,7 @@ def build_summary(engine, case_id: str, index_dir: str | Path | None = None) -> 
         e["lines"] += 1
         e["units"] += s.get("units") or 1
         e["total"] += s.get("billed_amount") or 0.0
+        e["max_line"] = max(e.get("max_line", 0.0), s.get("billed_amount") or 0.0)
         if s.get("date_of_service"):
             e["dates"].add(s["date_of_service"])
         e["pages"].add(s["page_no"])
@@ -125,13 +128,7 @@ def build_summary(engine, case_id: str, index_dir: str | Path | None = None) -> 
         if s.get("provider"):
             providers[s["provider"].strip()] += s.get("billed_amount") or 0.0
 
-    diagnoses, seen = [], set()
-    for d in ledger["diagnoses"]:
-        if d["code"] in seen:
-            continue
-        seen.add(d["code"])
-        diagnoses.append({"code": d["code"], "description": d.get("description"),
-                          "first_seen_date": d.get("first_seen_date"), "page": d["page_no"]})
+    diagnoses = clean_diagnoses(ledger["diagnoses"])
 
     return {
         "case_id": case_id,
@@ -156,9 +153,41 @@ def build_summary(engine, case_id: str, index_dir: str | Path | None = None) -> 
         },
         "diagnoses": diagnoses,
         "questions": [{"number": q["number"], "text": q["text"], "category": q.get("category"),
-                       "page": q["page_no"]} for q in ledger["questions"]],
+                       "page": q["page_no"]} for q in ledger["questions"] if not is_admin_instruction(q["text"])],
         "catalog": catalog,
     }
+
+
+_ICD_SPLIT = re.compile(r"^\s*\.\s*([0-9A-Z]{1,4})\b\s*")
+_ICD_NOISE = re.compile(r"\[(?:ICD-9|SNOMED)[^\]]*\]|\$\s?[\d,]+(?:\.\d{2})?|ICD-10-CM", re.IGNORECASE)
+
+
+def clean_diagnoses(rows: list[dict]) -> list[dict]:
+    """ICD-10 codes as found, cleaned for reading: codes split by OCR ('S13 . 4XXA') are joined,
+    code-system noise and dollar amounts are removed, and each code is listed once with all its pages."""
+    by_code: dict[str, dict] = {}
+    for d in rows:
+        code, desc = (d.get("code") or "").upper(), d.get("description") or ""
+        m = _ICD_SPLIT.match(desc)
+        if m and "." not in code:
+            code, desc = f"{code}.{m.group(1)}", desc[m.end():]
+        desc = _ICD_NOISE.sub(" ", desc)
+        desc = re.sub(r"\((?:A|D|S)\)\s*", "", desc)          # encounter markers: (A)ctive / initial etc.
+        desc = re.sub(r"^[\s\]\)\.,;:(\-]+|[\s\[\(,;:\-]+$", "", desc)
+        desc = re.sub(r"\s{2,}", " ", desc).strip()
+        e = by_code.setdefault(code, {"code": code, "description": "", "first_seen_date": None, "pages": []})
+        if len(desc) > len(e["description"]) and not re.fullmatch(r"[\d\W]*", desc):
+            e["description"] = desc[:120]
+        fs = d.get("first_seen_date")
+        if fs and (not e["first_seen_date"] or fs < e["first_seen_date"]):
+            e["first_seen_date"] = fs
+        if d["page_no"] not in e["pages"]:
+            e["pages"].append(d["page_no"])
+    out = sorted(by_code.values(), key=lambda e: (e["first_seen_date"] or "9999", min(e["pages"])))
+    for e in out:
+        e["pages"].sort()
+        e["page"] = e["pages"][0]
+    return out
 
 
 def _catalog_for(engine, case_id: str, case: dict, ledger: dict, index_dir) -> dict | None:
@@ -172,7 +201,8 @@ def _catalog_for(engine, case_id: str, case: dict, ledger: dict, index_dir) -> d
     extra = bill_rows(entries, by_no, services)
     doi = ((case.get("details") or {}).get("date_of_injury") or {}).get("value")
     doi = doi if doi and len(doi) == 10 and doi[4] == "-" else None
-    views = catalog_views(entries, list(services) + extra, doi)
+    patient = ((case.get("details") or {}).get("patient_name") or {}).get("value")
+    views = catalog_views(entries, list(services) + extra, doi, patient=patient)
     views["_extra_services"] = [{"date_of_service": s.date_of_service, "cpt": s.cpt, "units": s.units,
                                  "billed_amount": s.billed_amount, "provider": s.provider,
                                  "page_no": s.citation.page_no, "quote": s.citation.quote, "method": "llm"}

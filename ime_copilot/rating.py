@@ -180,12 +180,22 @@ def guide_guidance(tab: str, findings: dict, settings, gateway) -> dict:
     spec = TABS[tab]
     out = {"tab": tab, "title": spec["title"], "body_parts": [], "general": [], "warnings": [],
            "uncited": 0, "libraries": []}
-    indexes = {lib: get_guide_index(settings, lib, gateway) for lib in spec["libraries"]}
-    indexes = {k: v for k, v in indexes.items() if v is not None}
+    from .guides import LABELS, load_library, text_coverage
+    indexes = {}
+    for lib in spec["libraries"]:
+        if text_coverage(load_library(settings, lib)) < 0.3:
+            out["warnings"].append(f"The {LABELS[lib]} library has almost no readable text (scanned pages that were "
+                                   "never OCR'd). Install Tesseract ('brew install tesseract poppler') and run "
+                                   "'python -m ime_copilot guides' again, then redo this worksheet.")
+            continue
+        idx = get_guide_index(settings, lib, gateway)
+        if idx is not None:
+            indexes[lib] = idx
     out["libraries"] = list(indexes)
     if not indexes:
-        out["warnings"].append("No reference library found: put the PDFs in the guides folder and run "
-                               "'python -m ime_copilot guides'.")
+        if not out["warnings"]:
+            out["warnings"].append("No reference library found: put the PDFs in the guides folder and run "
+                                   "'python -m ime_copilot guides'.")
         return out
     parts = findings.get("body_parts") or [{"name": "Injured body parts"}]
     per_part = max(3, 18 // max(1, len(parts)))
@@ -220,6 +230,9 @@ def guide_guidance(tab: str, findings: dict, settings, gateway) -> dict:
     for bp in parts[:6]:
         lines = [f"{FIELD_LABELS[f]}: " + "; ".join(i["text"] for i in bp.get(f, [])) for f in FIELDS if bp.get(f)]
         inputs.append(f"- {bp['name']}\n  " + "\n  ".join(lines or ["(no findings in the records)"]))
+    if not ghits:
+        out["warnings"].append("No reference passages were found, so no guidance was written.")
+        return out
     passages = "\n\n".join(f"[G{i}] ({label})\n{h.passage.text}" for i, (_, h, _, label) in enumerate(ghits, 1))
     user = f"RATING INPUTS FROM THE RECORDS:\n" + "\n".join(inputs) + f"\n\nREFERENCE PASSAGES:\n{passages}"
     try:
@@ -246,8 +259,8 @@ def guide_guidance(tab: str, findings: dict, settings, gateway) -> dict:
             "tables": [{"name": str(t.get("name") or "")[:120], **item(t.get("use") or "")}
                        for t in bp.get("tables") or [] if isinstance(t, dict) and t.get("name")],
             "measure_at_exam": [item(x) for x in bp.get("measure_at_exam") or []],
-            "inputs_present": [str(x)[:200] for x in bp.get("inputs_present") or []],
-            "inputs_missing": [str(x)[:200] for x in bp.get("inputs_missing") or []],
+            "inputs_present": [_resolve_guides(str(x), ghits, quote_for)[0][:240] for x in bp.get("inputs_present") or []],
+            "inputs_missing": [_resolve_guides(str(x), ghits, quote_for)[0][:240] for x in bp.get("inputs_missing") or []],
             "notes": [item(x) for x in bp.get("notes") or []],
         })
     out["general"] = [item(x) for x in reply.get("general") or []]

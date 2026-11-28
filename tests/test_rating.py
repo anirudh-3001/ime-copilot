@@ -130,3 +130,32 @@ def test_rating_api(library, tmp_path, monkeypatch):
     page = c.get("/guides/ama/pages/2").json()
     assert page["label"] == "AMA Guides 3rd Ed. Rev., p. 87" and "Table 53" in page["text"]
     assert c.get("/guides/ama/pages/99").status_code == 404
+
+
+def test_scanned_guides_without_ocr_are_reread_once_ocr_is_installed(tmp_path, monkeypatch):
+    """The Mac case: AMA scans indexed before Tesseract was installed had no text."""
+    import ime_copilot.guides as guides
+    g = tmp_path / "guides"
+    (g / "AMA").mkdir(parents=True)
+    c = canvas.Canvas(str(g / "AMA" / "scan.pdf"), pagesize=letter)
+    for _ in range(3):
+        c.rect(50, 50, 100, 100)              # no text layer, like a scan
+        c.showPage()
+    c.save()
+    s = Settings(guides_dir=str(g), index_dir=str(tmp_path / "index"))
+    monkeypatch.setattr(guides, "tesseract_available", lambda: False)
+    build_libraries(s)
+    assert guides.text_coverage(load_library(s, "ama")) == 0
+
+    calls = []
+    gw = Gateway(Settings(provider="local", models={"answer": "m"}),
+                 provider=FakeProvider(lambda m, u: calls.append(u) or "{}"))
+    forget_indexes()
+    out = guide_guidance("ama", {"body_parts": [{"name": "Lumbar spine"}]}, s, gw)
+    assert calls == [] and any("Tesseract" in w for w in out["warnings"])          # no uncited guessing
+
+    monkeypatch.setattr(guides, "tesseract_available", lambda: True)
+    monkeypatch.setattr(guides, "_ocr", lambda pdf, n: f"{80 + n} GUIDES TO THE EVALUATION OF PERMANENT IMPAIRMENT\n" + FILLER)
+    build_libraries(s)
+    pages = load_library(s, "ama")
+    assert guides.text_coverage(pages) == 1 and [p["printed_page"] for p in pages] == [81, 82, 83]

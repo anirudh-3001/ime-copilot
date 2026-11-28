@@ -54,6 +54,7 @@
   .rename { padding:6px 10px; } .rename input { padding-left:9px; }
   .count { float:right; text-transform:none; letter-spacing:0; font-weight:500; }
   details.sec > summary { cursor:pointer; }
+  .prefilter { display:block; margin:10px 0 2px; font-size:13.5px; } .prefilter input { margin-right:6px; }
   .draft { padding:9px 12px; border-radius:9px; background:var(--warn-soft); color:var(--warn); font-size:13.5px; margin-bottom:10px; }
   .bp { border:1px solid var(--line); border-radius:10px; padding:10px 14px; margin:10px 0; }
   .bp h5 { margin:10px 0 4px; font-size:12px; text-transform:uppercase; letter-spacing:.05em; color:var(--muted); }
@@ -127,6 +128,15 @@
   .viewer.open { transform:none; }
   .viewer header { padding:14px 18px; border-bottom:1px solid var(--line); display:flex; align-items:center; gap:10px; }
   .viewer header h3 { margin:0; font-size:15px; flex:1; }
+  .viewer { width:min(760px, 100vw); }
+  .vmodes { display:flex; gap:4px; align-items:center; padding:6px 14px; border-bottom:1px solid var(--line); flex-wrap:wrap; }
+  .vmode { background:none; border:0; border-bottom:2px solid transparent; padding:6px 10px; color:var(--muted); font-weight:600; font-size:13px; }
+  .vmode.active { color:var(--accent); border-bottom-color:var(--accent); }
+  .vquote { flex:1 1 100%; font-size:12.5px; color:var(--muted); padding:2px 2px 4px; }
+  .vquote mark { padding:0 3px; }
+  .vimg { flex:1; overflow:auto; padding:12px; background:var(--sunk); }
+  .vimg img { display:block; max-width:100%; margin:0 auto; background:#fff; box-shadow:0 1px 6px rgba(0,0,0,.15); }
+  .vimg.zoom img { max-width:none; width:160%; cursor:zoom-out; } .vimg img { cursor:zoom-in; }
   .viewer pre { margin:0; padding:18px; overflow:auto; flex:1; white-space:pre-wrap; font:13px/1.6 ui-monospace, "SF Mono", Menlo, monospace; }
   mark { background:var(--mark); color:inherit; border-radius:3px; padding:1px 0; }
   .key { display:none; margin:0 14px 10px; }
@@ -219,7 +229,13 @@
     <button class="btn ghost" id="nextPg" aria-label="Next page">›</button>
     <button class="btn ghost" id="closeV">Close</button>
   </header>
-  <pre id="vText"></pre>
+  <div class="vmodes" role="tablist">
+    <button class="vmode active" data-mode="image" role="tab">Original page</button>
+    <button class="vmode" data-mode="text" role="tab">Text (quote highlighted)</button>
+    <span class="vquote" id="vQuote"></span>
+  </div>
+  <div class="vimg" id="vImgBox"><img id="vImg" alt=""><div class="muted" id="vImgMsg"></div></div>
+  <pre id="vText" hidden></pre>
 </div>
 
 <script>
@@ -471,10 +487,42 @@ function answerHtml(d, secs) {
 }
 
 /* page viewer */
+let viewMode = 'image', lastImgUrl = null;
+document.querySelectorAll('.vmode').forEach(b => b.onclick = () => setViewMode(b.dataset.mode));
+function setViewMode(mode) {
+  viewMode = mode;
+  document.querySelectorAll('.vmode').forEach(b => b.classList.toggle('active', b.dataset.mode === mode));
+  $('vImgBox').hidden = mode !== 'image'; $('vText').hidden = mode !== 'text';
+  if (mode === 'text') { const m = $('vText').querySelector('mark'); if (m) m.scrollIntoView({block: 'center'}); }
+}
+$('vImg').onclick = () => $('vImgBox').classList.toggle('zoom');
+
+async function showImage(url) {
+  $('vImgMsg').textContent = 'Loading the page…'; $('vImg').removeAttribute('src');
+  try {
+    const r = await fetch(url, {headers: headers()});
+    if (!r.ok) { let d = {}; try { d = await r.json(); } catch (e) {} throw new Error(d.detail || ('HTTP ' + r.status)); }
+    const blob = await r.blob();
+    if (lastImgUrl) URL.revokeObjectURL(lastImgUrl);
+    lastImgUrl = URL.createObjectURL(blob);
+    $('vImg').src = lastImgUrl; $('vImgMsg').textContent = '';
+  } catch (e) {
+    $('vImgMsg').innerHTML = `${esc(e.message)}<br>Showing the text instead.`;
+    setViewMode('text');
+  }
+}
+function openViewer(quote) {
+  $('viewer').classList.add('open'); $('viewer').setAttribute('aria-hidden', 'false');
+  $('vImgBox').classList.remove('zoom');
+  $('vQuote').innerHTML = quote ? `Quoted: <mark>${esc(quote)}</mark>` : '';
+  setViewMode('image');
+}
+
 async function openPage(caseId, n, quote) {
   state.viewer = {caseId, n};
-  $('viewer').classList.add('open'); $('viewer').setAttribute('aria-hidden', 'false');
+  openViewer(quote);
   $('vTitle').textContent = `Page ${n}`; $('vText').textContent = 'Loading…';
+  showImage(`/cases/${encodeURIComponent(caseId)}/pages/${n}/image`);
   try {
     const p = await api(`/cases/${encodeURIComponent(caseId)}/pages/${n}`);
     const extra = [p.page_type && p.page_type !== 'other' ? p.page_type.replace(/_/g, ' ') : '',
@@ -482,7 +530,6 @@ async function openPage(caseId, n, quote) {
                    p.duplicate_of ? `duplicate of p. ${p.duplicate_of}` : ''].filter(Boolean).join(' · ');
     $('vTitle').textContent = `Page ${n}${extra ? ' · ' + extra : ''}`;
     $('vText').innerHTML = highlight(p.text || '(no text on this page)', quote);
-    const m = $('vText').querySelector('mark'); if (m) m.scrollIntoView({block: 'center'});
   } catch (e) { $('vText').textContent = e.message; }
 }
 function highlight(text, quote) {
@@ -553,6 +600,7 @@ function renderSummary(d, caseId) {
   });
   ['ama', 'colorado'].forEach(t => { if (ratingCache[caseId + '|' + t] || sumTab === t) loadRating(caseId, t); });
   $('sumBody').querySelectorAll('.pg').forEach(b => b.onclick = () => openPage(caseId, +b.dataset.page, b.dataset.quote));
+  const pt = $('preToggle'); if (pt) pt.onchange = () => { showPreInjury = pt.checked; renderSummary(d, caseId); };
   const cb = $('buildCatalog'); if (cb) cb.onclick = async () => {
     cb.disabled = true;
     try { await api(`/cases/${encodeURIComponent(caseId)}/catalog`, {method: 'POST'}); } catch (e) { alert(e.message); }
@@ -569,6 +617,7 @@ function renderSummary(d, caseId) {
 
 function withPages(text, sources) {
   const quoteFor = {}; (sources || []).forEach(s => { if (!quoteFor[s.page]) quoteFor[s.page] = s.quote; });
+  text = String(text || '').replace(/\s*\[\s*F?\s?\d{1,3}(?:\s*[,;-]\s*F?\s?\d{1,3})*\s*\]/gi, '');   // leftover source markers
   return esc(text).replace(/\(\s*p(?:age|g)?\.?\s*(\d{1,5})\s*\)/gi, (m, n) => pageBtn(n, quoteFor[n]))
                   .replace(/(^|[^>])\bp\.\s*(\d{1,5})\b/g, (m, pre, n) => pre + pageBtn(n, quoteFor[n]));
 }
@@ -634,13 +683,26 @@ function catalogHtml(d) {
   const pg = p => p ? pageBtn(p) : '';
   const date = x => x ? esc(x) : '<span class="muted">no date</span>';
   const money2 = v => v == null ? '<span class="muted">–</span>' : money(v);
-  const table = (title, n, head, rows, open = true, limit = 25) => !rows.length ? '' :
-    `<details class="sec" ${open ? 'open' : ''}><summary><h5 style="display:inline">${esc(title)} (${n})</h5></summary>
+  const table = (title, count, head, rows, open = true, limit = 25) => !rows.length ? '' :
+    `<details class="sec" ${open ? 'open' : ''}><summary><h5 style="display:inline">${esc(title)} (${count})</h5></summary>
       <div class="tablewrap"><table><thead><tr>${head.map(h => `<th>${h}</th>`).join('')}</tr></thead><tbody>
       ${rows.map((r, i) => `<tr${i >= limit ? ' class="more" hidden' : ''}>${r}</tr>`).join('')}</tbody></table></div>
       ${rows.length > limit ? `<button class="btn ghost showall" style="margin-top:6px">Show all ${rows.length}</button>` : ''}</details>`;
 
-  let html = '';
+  // Injury period first: records dated before the date of injury are hidden unless asked for.
+  const doi = c.date_of_injury;
+  const pre = doi && showPreInjury;
+  const after = x => !doi || showPreInjury || !x || x >= doi;
+  const n = (all, kept) => kept.length === all.length ? `${all.length}` : `${kept.length} of ${all.length}`;
+  const provs = c.providers.filter(x => after(x.last_date));
+  const billers = (c.billed_by || []).filter(x => after(x.last_date));
+  const procs = c.procedures.filter(x => after(x.date));
+  const imgs = c.imaging.filter(x => after(x.date));
+  const dos = c.dates_of_service.filter(x => after(x.date));
+  const docs = c.documents.filter(x => after(x.date));
+  const hidden = (c.procedures.length - procs.length) + (c.imaging.length - imgs.length) + (c.documents.length - docs.length);
+  let html = doi ? `<label class="prefilter"><input type="checkbox" id="preToggle" ${showPreInjury ? 'checked' : ''}>
+      Include records from before the injury (${esc(doi)})${!showPreInjury && hidden ? ` <span class="muted small">· ${hidden} earlier item${hidden === 1 ? '' : 's'} hidden</span>` : ''}</label>` : '';
   const ba = c.before_after;
   if (c.surgeries.length) {
     html += table('Surgeries', c.surgeries.length, ['Date', 'Procedure', 'Surgeon / provider', 'Facility', 'Cost', 'Page'],
@@ -656,26 +718,31 @@ function catalogHtml(d) {
       <div class="tablewrap"><table><thead><tr><th></th><th>Visit dates</th><th>Providers</th><th>Treatment</th><th>Procedures</th><th>Billed</th><th>Pain notes</th></tr></thead>
       <tbody><tr>${side('Before', ba.before)}</tr><tr>${side('After', ba.after)}</tr></tbody></table></div></details>`;
   }
-  html += table('Providers', c.providers.length, ['Provider', 'Role', 'Facility', 'Dates', 'Visits', 'What they did', 'Billed'],
-    c.providers.map(x => `<td><b>${esc(x.name)}</b> ${pg(x.pages[0])}</td><td>${esc(x.role)}</td><td>${esc(x.facility)}</td>
-      <td class="num">${x.first_date ? esc(x.first_date) + (x.last_date !== x.first_date ? ' to ' + esc(x.last_date) : '') : '–'}</td>
-      <td class="num">${x.visits}</td><td>${esc(x.performed.join(', ')) || '–'}</td><td class="num">${x.billed ? money(x.billed) : '–'}</td>`), true, 15);
-  html += table('Billed by provider / facility', (c.billed_by || []).length, ['Billed by', 'Lines', 'Billed', 'Dates', 'Codes', 'Pages'],
-    (c.billed_by || []).map(x => `<td><b>${esc(x.name)}</b></td><td class="num">${x.lines}</td><td class="num">${money(x.billed)}</td>
+  const visits = x => pre || !doi || x.visits_since_injury == null ? x.visits : x.visits_since_injury;
+  const span = x => {
+    const a = (!pre && doi && x.first_since_injury) || x.first_date;
+    return a ? esc(a) + (x.last_date && x.last_date !== a ? ' to ' + esc(x.last_date) : '') : '–';
+  };
+  html += table('Providers', n(c.providers, provs), ['Provider', 'Role', 'Facility', 'Dates', 'Visits', 'What they did', 'Billed'],
+    provs.map(x => `<td><b>${esc(x.name)}</b> ${pg(x.pages[0])}</td><td>${esc(x.role)}</td><td>${esc(x.facility)}</td>
+      <td class="num">${span(x)}</td><td class="num">${visits(x)}</td><td>${esc(x.performed.join(', ')) || '–'}</td>
+      <td class="num">${x.billed ? money(x.billed) : '–'}</td>`), true, 15);
+  html += table('Billed by provider / facility', n(c.billed_by || [], billers), ['Billed by', 'Lines', 'Billed', 'Dates', 'Codes', 'Pages'],
+    billers.map(x => `<td><b>${esc(x.name)}</b></td><td class="num">${x.lines}</td><td class="num">${money(x.billed)}</td>
       <td class="num">${esc(x.first_date)}${x.last_date !== x.first_date ? ' to ' + esc(x.last_date) : ''}</td>
       <td class="code">${esc(x.codes.join(', '))}</td><td>${x.pages.slice(0, 4).map(pg).join('')}</td>`), true, 15);
-  html += table('Procedures', c.procedures.length, ['Date', 'Procedure', 'CPT', 'Provider', 'Cost', 'Page'],
-    c.procedures.map(x => `<td class="num">${date(x.date)}</td><td>${esc(x.name)}${x.surgery ? ' <span class="badge warn">surgery</span>' : ''}</td>
+  html += table('Procedures', n(c.procedures, procs), ['Date', 'Procedure', 'CPT', 'Provider', 'Cost', 'Page'],
+    procs.map(x => `<td class="num">${date(x.date)}</td><td>${esc(x.name)}${x.surgery ? ' <span class="badge warn">surgery</span>' : ''}</td>
       <td class="code">${esc(x.cpt)}</td><td>${esc(x.provider || x.facility)}</td>
       <td class="num" title="${esc(x.cost_basis)}">${money2(x.cost)}</td><td>${pg(x.page)}</td>`));
-  html += table('Imaging (MRI, X-ray, CT, EMG…)', c.imaging.length, ['Date', 'Study', 'Impression', 'Facility / reader', 'Page'],
-    c.imaging.map(x => `<td class="num">${date(x.date)}</td><td><b>${esc(x.study)}</b></td><td>${esc(x.impression) || '–'}</td>
+  html += table('Imaging (MRI, X-ray, CT, EMG…)', n(c.imaging, imgs), ['Date', 'Study', 'Impression', 'Facility / reader', 'Page'],
+    imgs.map(x => `<td class="num">${date(x.date)}</td><td><b>${esc(x.study)}</b></td><td>${esc(x.impression) || '–'}</td>
       <td>${esc(x.facility || x.provider)}</td><td>${pg(x.page)}</td>`));
-  html += table('Dates of service', c.dates_of_service.length, ['Date', 'Providers', 'Type', 'Pages'],
-    c.dates_of_service.map(x => `<td class="num">${esc(x.date)}</td><td>${esc(x.providers.join(', ') || x.facilities.join(', '))}</td>
+  html += table('Dates of service', n(c.dates_of_service, dos), ['Date', 'Providers', 'Type', 'Pages'],
+    dos.map(x => `<td class="num">${esc(x.date)}</td><td>${esc(x.providers.join(', ') || x.facilities.join(', '))}</td>
       <td>${esc(x.types.join(', '))}</td><td>${x.pages.slice(0, 4).map(pg).join('')}</td>`), false);
-  html += table('Documents in the file', c.documents.length, ['Date', 'Type', 'Title', 'Provider / facility', 'Pages'],
-    c.documents.map(x => `<td class="num">${date(x.date)}</td><td>${esc(x.doc_type)}</td><td>${esc(x.title)}</td>
+  html += table('Documents in the file', n(c.documents, docs), ['Date', 'Type', 'Title', 'Provider / facility', 'Pages'],
+    docs.map(x => `<td class="num">${date(x.date)}</td><td>${esc(x.doc_type)}</td><td>${esc(x.title)}</td>
       <td>${esc(x.provider || x.facility)}</td><td>${pg(x.pages[0])}${x.pages.length > 1 ? ` <span class="muted small">to p. ${x.pages[x.pages.length - 1]}</span>` : ''}</td>`), false);
   html += `<div class="badges"><span class="muted small">From the document catalog: ${c.pages_read.toLocaleString()} pages read
     ${c.pages_failed ? `(${c.pages_failed} could not be read)` : ''}; items not found on their page were left out (${c.items_dropped}).
@@ -684,6 +751,8 @@ function catalogHtml(d) {
     <button class="btn ghost" id="buildCatalog">Update catalog</button></div>`;
   return html;
 }
+
+let showPreInjury = false;
 
 /* ---------------- AMA / Colorado rating tabs */
 const ratingCache = {};            // `${caseId}|${tab}` -> last response
@@ -839,14 +908,14 @@ function wireCalc(el, caseId, tab) {
 
 async function openGuide(lib, gid, quote) {
   state.viewer = {guide: true, lib, gid};
-  $('viewer').classList.add('open'); $('viewer').setAttribute('aria-hidden', 'false');
+  openViewer(quote);
   $('vTitle').textContent = 'Reference page'; $('vText').textContent = 'Loading…';
+  showImage(`/guides/${encodeURIComponent(lib)}/pages/${gid}/image`);
   try {
     const p = await api(`/guides/${encodeURIComponent(lib)}/pages/${gid}`);
     state.viewer.count = p.count;
     $('vTitle').textContent = `${p.label} · ${p.file}, PDF p. ${p.pdf_page}`;
     $('vText').innerHTML = highlight(p.text || '(no text on this page)', quote);
-    const m = $('vText').querySelector('mark'); if (m) m.scrollIntoView({block: 'center'});
   } catch (e) { $('vText').textContent = e.message; }
 }
 
@@ -855,7 +924,7 @@ function billingHtml(f) {
   if (!b.lines) return '<div class="muted">No billed service lines were found in this file.</div>';
   const cats = b.by_category.map(c => `<tr><td>${esc(c.category)}</td><td class="num">${c.lines}</td><td class="num">${money(c.total)}</td></tr>`).join('');
   const codes = b.by_code.map(c => `<tr><td class="code">${esc(c.code)}</td><td>${esc(c.category)}</td><td class="num">${c.lines}</td>
-      <td class="num">${c.units}</td><td class="num">${money(c.total)}</td>
+      <td class="num">${c.units}</td><td class="num">${money(c.total)}${(c.max_line || 0) >= 10000 ? ` <span class="badge warn" title="One line is ${money(c.max_line)}: check that it is a single charge, not a bill total">check</span>` : ''}</td>
       <td class="num">${c.first_date ? esc(c.first_date) + (c.last_date !== c.first_date ? ' to ' + esc(c.last_date) : '') : '-'}</td>
       <td>${c.pages.slice(0, 6).map(p => pageBtn(p)).join('')}${c.pages.length > 6 ? ` <span class="muted">+${c.pages.length - 6}</span>` : ''}</td></tr>`).join('');
   const prov = b.providers.length ? `<h4>Top billing providers</h4><div class="tablewrap"><table><tbody>${b.providers.map(p =>
@@ -873,7 +942,8 @@ function fileHtml(f) {
     : '<dd class="muted">Not found</dd>';
   const types = f.file.page_types.map(t => `${esc(t.type.replace(/_/g, ' '))}: ${t.count}`).join(' · ');
   const dx = f.diagnoses.length ? `<h4>Diagnosis codes (ICD-10)</h4>` + f.diagnoses.map(d =>
-      `<div class="src">${pageBtn(d.page)}<div><b>${esc(d.code)}</b> ${esc(d.description || '')}${d.first_seen_date ? ` <span class="muted">· first seen ${esc(d.first_seen_date)}</span>` : ''}</div></div>`).join('') : '';
+      `<div class="src"><div style="min-width:64px">${(d.pages || [d.page]).slice(0, 3).map(p => pageBtn(p)).join(' ')}${(d.pages || []).length > 3 ? ` <span class="muted small">+${d.pages.length - 3}</span>` : ''}</div>
+       <div><b>${esc(d.code)}</b> ${esc(d.description || '')}${d.first_seen_date ? ` <span class="muted">· first seen ${esc(d.first_seen_date)}</span>` : ''}</div></div>`).join('') : '';
   const qs = f.questions.length ? `<h4>Questions from the IME referral</h4>` + f.questions.map(q =>
       `<div class="src">${pageBtn(q.page)}<div><b>${esc(q.number)}.</b> ${esc(q.text)}</div></div>`).join('') : '';
   const review = f.file.needs_review.length ? `<div class="warning">${f.file.needs_review.length} page(s) were hard to read and may be missing text:

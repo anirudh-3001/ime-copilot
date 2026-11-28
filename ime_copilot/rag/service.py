@@ -69,7 +69,8 @@ def with_catalog(pages, services, details, index_dir, case_id):
     services = list(services) + bill_rows(entries, by_no, services)
     doi = ((details or {}).get("date_of_injury") or {}).get("value")
     doi = doi if doi and len(doi) == 10 and doi[4] == "-" else None
-    return services, catalog_facts(catalog_views(entries, services, doi), by_no)
+    patient = ((details or {}).get("patient_name") or {}).get("value")
+    return services, catalog_facts(catalog_views(entries, services, doi, patient=patient), by_no)
 
 
 def forget(case_id: str) -> None:

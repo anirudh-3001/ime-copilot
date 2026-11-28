@@ -87,6 +87,10 @@ def _clean(field: str, raw: str) -> str | None:
         value = re.sub(r"\((?:synthetic|test)\)", "", value, flags=re.IGNORECASE).strip()
         if value.lower() in _NOT_NAMES or any(c.isdigit() for c in value) or not _plausible_name(value):
             return None
+        toks = value.split()
+        half = len(toks) // 2
+        if len(toks) % 2 == 0 and half >= 2 and [t.lower() for t in toks[:half]] == [t.lower() for t in toks[half:]]:
+            value = " ".join(toks[:half])      # "Pat Example Pat Example" (name printed twice) -> "Pat Example"
         if "," in value:                       # "SAMPLE, JORDAN Q" -> "Jordan Q Sample"
             last, first = [s.strip() for s in value.split(",", 1)]
             value = f"{first} {last}"

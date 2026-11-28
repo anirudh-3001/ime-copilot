@@ -253,8 +253,13 @@ def _merge_names(names: Counter) -> dict[frozenset, str]:
     keys = sorted({_provider_key(n) for n in names if _provider_key(n)}, key=len, reverse=True)
     canon: dict[frozenset, frozenset] = {}
     for k in keys:
-        target = next((c for c in canon.values() if k <= c and len(k) >= 2), None)
-        canon[k] = target or k
+        targets = list(dict.fromkeys(c for c in canon.values() if k <= c))
+        if len(k) >= 2 and targets:
+            canon[k] = targets[0]
+        elif len(k) == 1 and len(targets) == 1:        # 'Dr. Aguas' -> the only Aguas with a full name
+            canon[k] = targets[0]
+        else:
+            canon[k] = k
     display: dict[frozenset, Counter] = defaultdict(Counter)
     for n, c in names.items():
         k = _provider_key(n)
@@ -289,9 +294,22 @@ def bill_rows(entries: dict[int, dict], pages_by_no: dict[int, Page], existing: 
     return rows
 
 
-def catalog_views(entries: dict[int, dict], services: list[ServiceRow], date_of_injury: str | None = None) -> dict:
-    """Documents, providers, dates of service, procedures, imaging, surgeries, before/after."""
-    pages = sorted(entries.values(), key=lambda e: e["page"])
+def _is_patient(name: str, patient_tokens: frozenset) -> bool:
+    toks = _provider_key(name)
+    return bool(patient_tokens) and len(patient_tokens) >= 2 and (
+        {min(patient_tokens, key=len), max(patient_tokens, key=len)} <= toks or toks <= patient_tokens)
+
+
+def catalog_views(entries: dict[int, dict], services: list[ServiceRow], date_of_injury: str | None = None,
+                  patient: str | None = None) -> dict:
+    """Documents, providers, dates of service, procedures, imaging, surgeries, before/after.
+    patient: the claimant's name, so the claimant is never listed as a provider."""
+    ptoks = _provider_key(patient or "")
+    pages = []
+    for e in sorted(entries.values(), key=lambda e: e["page"]):
+        if ptoks and any(_is_patient(p["name"], ptoks) for p in e["providers"]):
+            e = {**e, "providers": [p for p in e["providers"] if not _is_patient(p["name"], ptoks)]}
+        pages.append(e)
 
     # documents: consecutive pages that belong together
     docs: list[dict] = []
@@ -350,7 +368,7 @@ def catalog_views(entries: dict[int, dict], services: list[ServiceRow], date_of_
             rec["billed"] += s.billed_amount or 0
             rec["bill_lines"] += 1
         if s.provider:                       # every bill line is also counted under the name on the bill
-            name = " ".join(s.provider.split())
+            name = rec["name"] if rec is not None else " ".join(s.provider.split())
             b = billers.setdefault(normalize(name), {"name": name, "billed": 0.0, "lines": 0, "dates": set(),
                                                      "codes": Counter(), "pages": set()})
             b["billed"] += s.billed_amount or 0
@@ -368,10 +386,13 @@ def catalog_views(entries: dict[int, dict], services: list[ServiceRow], date_of_
     providers = []
     for rec in prov.values():
         dates = sorted(rec["dates"])
+        since = [d for d in dates if date_of_injury and d >= date_of_injury]
         providers.append({"name": rec["name"], "role": rec["roles"].most_common(1)[0][0] if rec["roles"] else "",
                           "facility": rec["facilities"].most_common(1)[0][0] if rec["facilities"] else "",
                           "first_date": dates[0] if dates else None, "last_date": dates[-1] if dates else None,
                           "visits": len(dates), "pages": sorted(rec["pages"])[:40],
+                          "visits_since_injury": len(since) if date_of_injury else None,
+                          "first_since_injury": since[0] if since else None,
                           "performed": [n for n, _ in rec["performed"].most_common(6)],
                           "billed": round(rec["billed"], 2), "bill_lines": rec["bill_lines"]})
     providers.sort(key=lambda r: (-r["visits"], -len(r["pages"]), r["name"]))
@@ -431,7 +452,8 @@ def catalog_views(entries: dict[int, dict], services: list[ServiceRow], date_of_
     surgeries = [p for p in procedures if p["surgery"] and p["date"]]
     before_after = _before_after(pages, all_rows, surgeries, date_of_injury) if surgeries else None
 
-    return {"documents": docs, "providers": providers, "billed_by": billed_by, "dates_of_service": dates_of_service,
+    return {"date_of_injury": date_of_injury,
+            "documents": docs, "providers": providers, "billed_by": billed_by, "dates_of_service": dates_of_service,
             "procedures": procedures, "imaging": imaging, "surgeries": surgeries, "before_after": before_after,
             "unattributed_billed": round(unattributed, 2),
             "pages_read": len(pages), "pages_failed": sum(1 for e in pages if e.get("failed")),

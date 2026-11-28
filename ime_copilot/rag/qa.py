@@ -395,7 +395,7 @@ def _merge_hits(results: list[list[Hit]], limit: int) -> list[Hit]:
     return out
 
 
-_MARKER = re.compile(r"\[(F?\d{1,2}(?:\s*[,;-]\s*F?\d{1,2})*)\]", re.IGNORECASE)
+_MARKER = re.compile(r"\[\s*(F?\s?\d{1,3}(?:\s*[,;-]\s*F?\s?\d{1,3})*)\s*\]", re.IGNORECASE)
 
 
 def _resolve_passage_markers(answer: str, hits: list[Hit], pages_by_no: dict[int, Page], facts=()):
@@ -409,6 +409,7 @@ def _resolve_passage_markers(answer: str, hits: list[Hit], pages_by_no: dict[int
     def numbers(group: str) -> list:
         out = []
         for part in re.split(r"\s*[,;]\s*", group.upper()):
+            part = part.replace(" ", "")
             fact = part.startswith("F")
             part = part.replace("F", "")
             if "-" in part:

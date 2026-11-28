@@ -46,6 +46,18 @@ def instructions_in(text: str) -> list[str]:
     return [m.group(0).strip() for m in _INSTRUCTION.finditer(text) if m.group(0).strip()]
 
 
+_ADMIN = re.compile(r"\b(press(?:ing)?\s+(?:\d|#|\*)|dictat\w*|transcription\w*|log\s*in|hang(?:ing)?\s+up|keypad|"
+                    r"voice\s*mail|spell\s+(?:your|the)|identify\s+yourself|introductory\s+paragraph|"
+                    r"report\s+format|case\s+number\s+is|toll[- ]free|extension\s+\d|fax\s+(?:the|your)|"
+                    r"invoice|billing\s+for\s+this\s+exam|appointment\s+information\s+form)", re.IGNORECASE)
+
+
+def is_admin_instruction(text: str) -> bool:
+    """Numbered lines that tell the examiner how to dictate, log in or format the report are not
+    questions about the claimant."""
+    return bool(_ADMIN.search(text or ""))
+
+
 def parse_questions_rules(letter_pages: list[Page]) -> list[CaseQuestion]:
     questions: list[CaseQuestion] = []
     current: dict | None = None
@@ -54,6 +66,8 @@ def parse_questions_rules(letter_pages: list[Page]) -> list[CaseQuestion]:
     def close():
         if current:
             text = " ".join(current["lines"]).strip()
+            if is_admin_instruction(text):
+                return
             questions.append(CaseQuestion(
                 number=current["num"], text=text, category=categorize(text),
                 instructions=instructions_in(text),
