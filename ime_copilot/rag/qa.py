@@ -214,8 +214,9 @@ class CaseQA:
         return result
 
     def _named_page_hits(self, question: str) -> list[Hit]:
-        """Passages of pages the question names, plus the two pages before (where a note's header with
-        its date and provider usually is) and the page after."""
+        """Passages of pages the question names, plus the rest of the note each page belongs to:
+        back to the page where the note starts (its date-of-service header, often several pages
+        earlier) and forward to the page where it is signed."""
         nums = [int(n) for n in re.findall(r"\b(?:p|pg|page)s?\.?\s*(\d{1,5})\b", question, re.IGNORECASE)][:3]
         if not nums:
             return []
@@ -223,11 +224,50 @@ class CaseQA:
         for passage in self.index.passages:
             by_page.setdefault(passage.page_no, []).append(passage)
         out: list[Hit] = []
+        seen: set[int] = set()
+
+        def add(passage) -> None:
+            if id(passage) not in seen:
+                seen.add(id(passage))
+                out.append(Hit(passage=passage, score=1.0))
+
         for n in nums:
-            for page in (n, n - 1, n - 2, n + 1):
-                for passage in by_page.get(page, [])[: (3 if page == n else 1)]:
-                    out.append(Hit(passage=passage, score=1.0))
+            for passage in by_page.get(n, [])[:3]:
+                add(passage)
+            start = self._note_start(n)
+            for page in range(start, n):           # the header page first, then one passage of each page between
+                for passage in by_page.get(page, [])[:1]:
+                    add(passage)
+            for page in self._note_rest(n):       # pages after: the signature passage, else the first one
+                passages = by_page.get(page, [])
+                signed = [ps for ps in passages if _SIGNED.search(ps.text)]
+                for passage in (signed[-1:] or passages[:1]):
+                    add(passage)
         return out
+
+    def _starts_note(self, page_no: int) -> bool:
+        page = self.pages_by_no.get(page_no)
+        return bool(page and _NOTE_HEAD.search(page.text[:700]))
+
+    def _note_start(self, n: int, max_back: int = 10) -> int:
+        """The page where the note containing page n begins (n itself if no header is found)."""
+        for page in range(n, max(0, n - max_back) - 1, -1):
+            if self._starts_note(page):
+                return page
+        return max(1, n - 2)
+
+    def _note_rest(self, n: int, max_ahead: int = 8) -> list[int]:
+        """Pages after n that belong to the same note, up to the signature page."""
+        rest = []
+        for page in range(n + 1, n + max_ahead + 1):
+            if page not in self.pages_by_no or self._starts_note(page):
+                break
+            rest.append(page)
+            if _SIGNED.search(self.pages_by_no[page].text):
+                break
+        if not rest and n + 1 in self.pages_by_no:
+            rest.append(n + 1)
+        return rest
 
     # ------------------------------------------------------------------ search planning
     def _plan(self, question: str, history: list[dict]) -> tuple[str, list[str]]:
@@ -370,6 +410,12 @@ def quote_for(text: str, context: str, max_chars: int = 220) -> str:
 
 
 _NUM_WORDS = {w: i for i, w in enumerate("zero one two three four five six seven eight nine ten eleven twelve".split())}
+_NOTE_HEAD = re.compile(
+    r"\b(?:date\s+of\s+(?:service|visit|exam(?:ination)?|report|encounter)|DOS|visit\s+date|service\s+date|"
+    r"exam(?:ination)?\s+date|encounter\s+date|report\s+date|date\s+of\s+procedure)\b", re.IGNORECASE)
+_SIGNED = re.compile(r"electronically\s+signed|signed\s+by|e-?signed|attested\s+by|signature|"
+                     r"dictated\s+by|authenticated\s+by", re.IGNORECASE)
+
 _SPAN = re.compile(r"(?:(?:approximately|about|roughly|nearly|almost|over|just over|around)\s+)?"
                    r"(\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\s+(years?|months?|weeks?|days?)"
                    r"(?:,?\s*(?:and\s+)?(\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\s+"
