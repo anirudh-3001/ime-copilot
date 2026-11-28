@@ -81,6 +81,8 @@ How to answer:
   brackets, e.g. [2] or [F3]: cite the one or two best sources, not every passage. Use only numbers
   that exist. Never write page numbers yourself. The overview
   and conversation are background only: don't cite them, cite the passage or fact instead.
+- For amounts, totals and amounts by provider, copy the figures from the CASE FACTS exactly; never
+  add up amounts yourself, and never move a charge from one provider to another.
 - For dates, timelines, "how long", counts and totals, use the CASE FACTS. When the question asks
   which dates or how many, list every date the CASE FACTS give for that treatment (they cover the
   whole file), not only the dates in the passages, and give the count. "Until now" means up
@@ -510,9 +512,20 @@ def case_facts(services: list[ServiceRow], details: dict) -> list[dict]:
     if doi and doi.get("value") and doi.get("citation"):
         c = doi["citation"]
         facts.append({"text": f"Date of injury: {doi['value']}", "sources": [(c["page_no"], c["quote"])]})
-    rows = sorted((s for s in services if s.date_of_service), key=lambda s: s.date_of_service)
-    if not rows:
+    all_rows = sorted((s for s in services if s.date_of_service), key=lambda s: s.date_of_service)
+    if not all_rows:
         return facts
+    doi_iso = doi.get("value") if doi and doi.get("value") and len(doi["value"]) == 10 and doi["value"][4] == "-" else None
+    rows = [s for s in all_rows if not doi_iso or s.date_of_service >= doi_iso] or all_rows
+    if doi_iso:
+        before = [s for s in all_rows if s.date_of_service < doi_iso]
+        after_total = sum(s.billed_amount or 0 for s in rows)
+        facts.append({"text": f"Billed from the date of injury ({doi_iso}) on: ${after_total:,.2f} on {len(rows)} lines, "
+                              f"{rows[0].date_of_service} to {rows[-1].date_of_service}"
+                              + (f"; billed before the injury: ${sum(s.billed_amount or 0 for s in before):,.2f} "
+                                 f"on {len(before)} lines" if before else "; nothing billed before the injury"),
+                      "sources": [(rows[0].citation.page_no, rows[0].citation.quote),
+                                  (rows[-1].citation.page_no, rows[-1].citation.quote)]})
     first, last = rows[0], rows[-1]
     total = sum(s.billed_amount or 0 for s in rows)
     dates = {s.date_of_service for s in rows}
@@ -534,12 +547,28 @@ def case_facts(services: list[ServiceRow], details: dict) -> list[dict]:
                       "sources": [(g[0].citation.page_no, g[0].citation.quote),
                                   (g[-1].citation.page_no, g[-1].citation.quote)]})
     providers: dict[str, list[ServiceRow]] = {}
+    names: dict[str, str] = {}
+    unnamed: list[ServiceRow] = []
     for s in rows:
-        if s.provider:
-            providers.setdefault(s.provider.strip(), []).append(s)
-    for name, g in sorted(providers.items(), key=lambda kv: -len(kv[1]))[:6]:
-        facts.append({"text": f"Billing provider {name}: {len(g)} lines from {g[0].date_of_service} to "
-                              f"{g[-1].date_of_service}",
+        if s.provider and s.provider.strip():
+            key = re.sub(r"[^a-z0-9]+", " ", s.provider.casefold()).strip()
+            providers.setdefault(key, []).append(s)
+            names.setdefault(key, " ".join(s.provider.split()))
+        else:
+            unnamed.append(s)
+    ranked = sorted(providers.items(), key=lambda kv: -sum(x.billed_amount or 0 for x in kv[1]))
+    if ranked:
+        parts = [f"{names[k]} ${sum(x.billed_amount or 0 for x in g):,.2f} ({len(g)} lines)" for k, g in ranked[:15]]
+        if unnamed:
+            parts.append(f"provider not named on the bill ${sum(x.billed_amount or 0 for x in unnamed):,.2f} "
+                         f"({len(unnamed)} lines)")
+        facts.append({"text": ("Billed by provider or facility" + (" from the date of injury on" if doi_iso else "")
+                               + ": " + "; ".join(parts)),
+                      "sources": [(g[0].citation.page_no, g[0].citation.quote) for _, g in ranked[:3]]})
+    for key, g in ranked[:8]:
+        codes = sorted({x.cpt for x in g})
+        facts.append({"text": f"Billing provider {names[key]}: ${sum(x.billed_amount or 0 for x in g):,.2f} on {len(g)} "
+                              f"lines from {g[0].date_of_service} to {g[-1].date_of_service} (CPT {', '.join(codes[:8])})",
                       "sources": [(g[0].citation.page_no, g[0].citation.quote)]})
     return facts
 

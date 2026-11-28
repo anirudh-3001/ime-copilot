@@ -630,7 +630,9 @@ function renderSummary(d, caseId) {
   const chip = (label, x) => x ? `<span class="fact"><span>${esc(label)}</span>${esc(x.value)}</span>` : '';
   $('facts').innerHTML = chip('Patient', det.patient_name) + chip('DOI', det.date_of_injury) + chip('Claim', det.claim_number) +
     `<span class="fact"><span>Pages</span>${f.file.pages.toLocaleString()}</span>` +
-    (f.billing.lines ? `<span class="fact"><span>Billed</span>${money(f.billing.total)}</span>` : '');
+    (f.billing.lines ? (f.billing.since_injury
+      ? `<span class="fact" title="All bills in the file: ${money(f.billing.total)}"><span>Billed since injury</span>${money(f.billing.since_injury.total)}</span>`
+      : `<span class="fact"><span>Billed</span>${money(f.billing.total)}</span>`) : '');
 
   const tabs = [['summary', 'Summary'], ['ama', 'AMA rating'], ['colorado', 'Colorado rating'],
                 ['billing', `Billing (${f.billing.by_code.length} codes)`], ['file', 'Case & file']];

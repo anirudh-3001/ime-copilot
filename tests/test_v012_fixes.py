@@ -154,3 +154,26 @@ def test_fact_sheet_lists_every_date_of_a_treatment():
                        citation=Citation(page_no=1518, quote=f"{d} 20553 Inject trigger points $546.00")) for d in dates]
     text = next(f["text"] for f in case_facts(rows, {}) if f["text"].startswith("Trigger point"))
     assert "12 dates of service" in text and all(d in text for d in dates)
+
+
+def test_billing_facts_give_totals_by_provider_after_injury_and_itemized_rows_get_a_provider():
+    from ime_copilot.catalog import attribute_providers
+    from ime_copilot.rag.qa import case_facts
+    def row(d, code, amt, prov, page):
+        return ServiceRow(date_of_service=d, cpt=code, units=1, billed_amount=amt, provider=prov,
+                          citation=Citation(page_no=page, quote=f"{d} {code} ${amt:,.2f}"))
+    rows = [row("2021-02-25", "99214", 274.0, "DOUGLAS FREEDBERG", 1512),
+            row("2024-05-08", "62321", 24600.0, "Drew Hunter M.D.", 1327),
+            row("2024-05-08", "01936", 6900.0, "Drew Hunter M.D.", 1327),
+            row("2024-03-11", "20553", 546.0, None, 1517), row("2024-04-15", "20553", 546.0, None, 1517),
+            row("2025-01-29", "72148", 1875.0, "VARTEVAN, ALYSHA", 1564)]
+    rows = attribute_providers(rows, {1517: {"facility": "Precision Integrative Care", "providers": []}})
+    assert {r.provider for r in rows if r.cpt == "20553"} == {"Precision Integrative Care"}
+    facts = [f["text"] for f in case_facts(rows, {"date_of_injury": {"value": "2024-02-20",
+                                                                     "citation": {"page_no": 1, "quote": "DOI 2/20/2024"}}})]
+    total = next(t for t in facts if t.startswith("Billed from the date of injury"))
+    assert "$34,467.00 on 5 lines" in total and "before the injury: $274.00 on 1 lines" in total
+    by = next(t for t in facts if t.startswith("Billed by provider"))
+    assert by.index("Drew Hunter M.D. $31,500.00 (2 lines)") < by.index("VARTEVAN, ALYSHA $1,875.00") \
+        < by.index("Precision Integrative Care $1,092.00 (2 lines)")
+    assert "FREEDBERG" not in by                                          # before the injury

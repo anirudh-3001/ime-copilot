@@ -549,3 +549,17 @@ def catalog_facts(views: dict, pages_by_no: dict[int, Page]) -> list[dict]:
         facts.append({"text": f"Imaging: {im['study']} on {im['date'] or 'date not stated'}"
                               + (f": {im['impression']}" if im["impression"] else ""), "sources": src(im["page"], im["study"])})
     return facts
+
+
+def attribute_providers(rows: list[ServiceRow], entries: dict[int, dict]) -> list[ServiceRow]:
+    """Bill rows without a provider (itemized statements) get the facility, or the provider, that the
+    catalog read on the same page."""
+    out = []
+    for r in rows:
+        if not r.provider:
+            e = entries.get(r.citation.page_no) or {}
+            name = e.get("facility") or (e.get("providers") or [{}])[0].get("name")
+            if name:
+                r = r.model_copy(update={"provider": name})
+        out.append(r)
+    return out

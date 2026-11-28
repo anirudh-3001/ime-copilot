@@ -83,7 +83,7 @@ def build_summary(engine, case_id: str, index_dir: str | Path | None = None) -> 
         return None
     pages = get_pages(engine, case_id)
     ledger = get_ledger(engine, case_id)
-    _add_itemized_rows(engine, case_id, ledger)
+    _add_itemized_rows(engine, case_id, ledger, index_dir)
     catalog = None
     if index_dir is not None:
         catalog = _catalog_for(engine, case_id, case, ledger, index_dir)
@@ -147,6 +147,7 @@ def build_summary(engine, case_id: str, index_dir: str | Path | None = None) -> 
         "billing": {
             "lines": len(ledger["services"]),
             "total": round(sum(c["total"] for c in codes), 2),
+            "since_injury": _since_injury(ledger["services"], case),
             "first_date": all_dates[0] if all_dates else None,
             "last_date": all_dates[-1] if all_dates else None,
             "by_category": sorted(by_category.values(), key=lambda g: -g["total"]),
@@ -192,14 +193,28 @@ def clean_diagnoses(rows: list[dict]) -> list[dict]:
     return out
 
 
-def _add_itemized_rows(engine, case_id: str, ledger: dict) -> None:
-    """Rows from itemized statements, read from the page text (works on files already processed)."""
+def _since_injury(rows: list[dict], case: dict) -> dict | None:
+    doi = ((case.get("details") or {}).get("date_of_injury") or {}).get("value")
+    if not (doi and len(doi) == 10 and doi[4] == "-"):
+        return None
+    after = [r for r in rows if (r.get("date_of_service") or "") >= doi]
+    return {"date_of_injury": doi, "lines": len(after),
+            "total": round(sum(r.get("billed_amount") or 0 for r in after), 2)}
+
+
+def _add_itemized_rows(engine, case_id: str, ledger: dict, index_dir=None) -> None:
+    """Rows from itemized statements, read from the page text (works on files already processed).
+    The provider comes from the document catalog's reading of the same page, when there is one."""
+    from .catalog import attribute_providers, load_catalog
     from .extract.services import itemized_bill_lines
     from .rag.service import load_case
     pages, services = load_case(engine, case_id)
-    for s in itemized_bill_lines(pages, services):
+    rows = itemized_bill_lines(pages, services)
+    if index_dir is not None:
+        rows = attribute_providers(rows, load_catalog(index_dir, case_id))
+    for s in rows:
         ledger["services"].append({"date_of_service": s.date_of_service, "cpt": s.cpt, "modifier": s.modifier,
-                                   "units": s.units, "billed_amount": s.billed_amount, "provider": None,
+                                   "units": s.units, "billed_amount": s.billed_amount, "provider": s.provider,
                                    "page_no": s.citation.page_no, "quote": s.citation.quote, "method": "rules"})
 
 
@@ -211,7 +226,8 @@ def _catalog_for(engine, case_id: str, case: dict, ledger: dict, index_dir) -> d
         return None
     pages, services = load_case(engine, case_id)
     from .extract.services import itemized_bill_lines
-    services = list(services) + itemized_bill_lines(pages, services)
+    from .catalog import attribute_providers
+    services = attribute_providers(list(services) + itemized_bill_lines(pages, services), entries)
     by_no = {p.page_no: p for p in pages}
     extra = bill_rows(entries, by_no, services)
     doi = ((case.get("details") or {}).get("date_of_injury") or {}).get("value")
