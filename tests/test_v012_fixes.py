@@ -86,3 +86,38 @@ def test_page_link_opens_the_original_page_image(tmp_path, monkeypatch):
     assert r.status_code == 200 and r.headers["content-type"] == "image/png" and r.content[:4] == b"\x89PNG"
     assert (tmp_path / "index" / "view1" / "page_images" / "00003.png").exists()     # cached
     assert c.get("/cases/nope/pages/1/image").status_code == 404
+
+
+def test_codes_on_itemized_bills_are_found_but_invoice_numbers_are_not():
+    from ime_copilot.rag.cpt import find_code_mentions
+    page = Page(page_no=1517, text="3/27/2024 J1885 Ketorolac tromethamine injection $21.00\n"
+                                   "4/15/2024 20553 Inject trigger points, =/>3 $546.00\n"
+                                   "10798 1/16/2025 Net 30 2/16/2025 $686.00")
+    codes = {m.code for m in find_code_mentions([page], set())}
+    assert codes == {"J1885", "20553"}
+
+
+def test_model_codes_printed_on_used_pages_are_kept_and_pre_injury_codes_dropped(tmp_path):
+    import json
+    from ime_copilot.gateway import FakeProvider, Gateway
+    from ime_copilot.rag.qa import CaseQA
+    bill = Page(page_no=5, text="4/15/2024 Inject trigger points 20553 billed $546.00 for the neck pain injections\n"
+                                "Trigger point injection note: injections helped the neck pain for a week.")
+    old_visit = ServiceRow(date_of_service="2021-02-25", cpt="99214", units=1, billed_amount=274.0,
+                           citation=Citation(page_no=6, quote="99214 274.00"))
+    pages = [bill, Page(page_no=6, text="02/25/2021 99214 office visit 274.00 trigger point injection history")]
+
+    def model(name, user):
+        if "PASSAGES" not in user:
+            return "{}"
+        import re as _re
+        n = _re.search(r"\[(\d+)\] \(p\. 5,", user).group(1)
+        return json.dumps({"answer": f"Trigger point injections were given on 04/15/2024 [{n}].",
+                           "cpt_codes": ["20553", "99214", "64999"]})
+    gw = Gateway(Settings(provider="local", models={"answer": "m"}), provider=FakeProvider(model))
+    qa = CaseQA(pages, [old_visit], gateway=gw, use_embeddings=False,
+                details={"date_of_injury": {"value": "2024-02-20"}})
+    r = qa.ask("What trigger point injections were given?")
+    codes = {c.code for c in r.cpt_codes}
+    assert "20553" in codes and "64999" not in codes
+    assert not any("20553" in w for w in r.warnings) and any("64999" in w for w in r.warnings)

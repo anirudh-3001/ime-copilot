@@ -24,7 +24,7 @@ from pydantic import BaseModel, Field
 from ..extract.citations import normalize, quote_on_page
 from ..gateway import Gateway, GatewayError
 from ..schemas import Citation, Page, ServiceRow
-from .cpt import codes_for_question, find_code_mentions, summarize
+from .cpt import CodeMention, codes_for_question, find_code_mentions, summarize
 from .index import CaseIndex, Hit, tokenize
 
 NOT_FOUND = "The retrieved pages of this document do not answer this question."
@@ -125,6 +125,8 @@ class CaseQA:
             self.index = CaseIndex.build(pages)
         self.mentions = find_code_mentions(pages, {s.cpt for s in services})
         self.facts = case_facts(services, details or {}) + list(extra_facts or [])
+        doi = ((details or {}).get("date_of_injury") or {}).get("value") if isinstance(details, dict) else None
+        self.date_of_injury = doi if doi and len(doi) == 10 and doi[4] == "-" else None
 
     def ask(self, question: str, k: int = 10, history: list[dict] | None = None,
             overview: str | None = None) -> AskResult:
@@ -175,12 +177,25 @@ class CaseQA:
         cited_pages = {s.page for s in result.sources}
         why = codes_for_question(standalone, cited_pages or set(searched), self.mentions, self.services)
         in_doc = {m.code for m in self.mentions} | {s.cpt for s in self.services}
+        seen_text = " ".join(self.pages_by_no[p].text for p in (cited_pages | set(searched)) if p in self.pages_by_no)
         for code in llm_codes:
             code = code.strip().upper()
             if code in in_doc:
                 why.setdefault(code, "named in the answer")
+            elif code and re.search(rf"(?<![\w.]){re.escape(code)}(?![\w])", seen_text):
+                why.setdefault(code, "named in the answer")          # printed on a page the answer used
+                pages = [p for p in sorted(cited_pages | set(searched))
+                         if p in self.pages_by_no and code in self.pages_by_no[p].text]
+                self.mentions += [CodeMention(code, p, "") for p in pages]
             elif code:
                 result.warnings.append(f"Model mentioned CPT {code}, which is not in the document; dropped.")
+        doi = self.date_of_injury
+        if doi:                                    # codes billed only before the injury don't belong here
+            for code in list(why):
+                rows = [s for s in self.services if s.cpt == code and s.date_of_service]
+                if rows and all(s.date_of_service < doi for s in rows) and why[code] not in (
+                        "named in the question", "named in the answer"):
+                    del why[code]
         result.cpt_codes = [CptRef(**vars(s)) for s in summarize(set(why), self.mentions, self.services, why)]
         if self.gateway:
             result.model_cost_usd = round(self.gateway.cost_usd - cost_before, 6)
@@ -429,6 +444,8 @@ def _resolve_passage_markers(answer: str, hits: list[Hit], pages_by_no: dict[int
                     bad += 1
                     continue
                 for page, quote in facts[n[1] - 1]["sources"]:
+                    if len(quote.strip()) < 25 and page in pages_by_no:     # a bare code like "97010": show the row
+                        quote = quote_for(pages_by_no[page].text, facts[n[1] - 1]["text"]) or quote
                     if quote_on_page(Citation(page_no=page, quote=quote), pages_by_no):
                         sources.append(SourceRef(page=page, quote=quote))
                     if page not in pages:

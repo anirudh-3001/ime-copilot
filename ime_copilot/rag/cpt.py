@@ -22,6 +22,10 @@ from ..schemas import Page, ServiceRow
 _CODE = re.compile(r"(?<![\w$.,/-])([0-9]{4}[0-9FTU]|[A-V][0-9]{4})(?![\w/]|[.,]\d)(?:-([A-Z0-9]{2}))?")
 _CONTEXT = re.compile(r"\bcpt\b|\bhcpcs\b|procedure\s*code|proc\.?\s*code|\bcode[sd]?\b|\bbilled\b|"
                       r"\bunits?\b|\bx\s?\d\b|\bmod(?:ifier)?\b|\bcharge", re.IGNORECASE)
+# An itemized bill line ("4/15/2024 20553 Inject trigger points $546.00") has no word like "CPT",
+# but a date and a money amount on the same line are context enough.
+_BILL_DATE = re.compile(r"\b\d{1,2}/\d{1,2}/\d{2,4}\b")
+_BILL_AMOUNT = re.compile(r"\$\s?\d[\d,]*(?:\.\d{2})?|\b\d{1,3}(?:,\d{3})*\.\d{2}\b")
 _ZIP_BEFORE = re.compile(r"\b(?:[A-Z]{2}|zip|zip code|suite|ste|box)\s*$", re.IGNORECASE)
 _PHONE = re.compile(r"\(?\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}")
 
@@ -92,14 +96,16 @@ def find_code_mentions(pages: list[Page], ledger_codes: set[str]) -> list[CodeMe
         if page.duplicate_of is not None:
             continue
         for line in page.text.splitlines():
-            context = bool(_CONTEXT.search(line))
+            keyword = bool(_CONTEXT.search(line))
+            bill_line = bool(_BILL_DATE.search(line) and _BILL_AMOUNT.search(line))
             for m in _CODE.finditer(line):
                 code = m.group(1)
                 before = line[:m.start()]
                 if code in ledger_codes:
                     out.append(CodeMention(code, page.page_no, line.strip()))
                     continue
-                if not (context or m.group(2)):                    # no code context at all
+                described = bool(re.match(r"\s*(?:-\w{2}\s*)?[A-Za-z]", line[m.end():]))   # "20553 Inject ..."
+                if not (keyword or m.group(2) or (bill_line and described)):   # no code context at all
                     continue
                 if _ZIP_BEFORE.search(before) or _PHONE.search(line[max(0, m.start() - 6):m.end() + 6]):
                     continue
