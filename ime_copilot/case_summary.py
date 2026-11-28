@@ -82,6 +82,7 @@ def build_summary(engine, case_id: str, index_dir: str | Path | None = None) -> 
         return None
     pages = get_pages(engine, case_id)
     ledger = get_ledger(engine, case_id)
+    _add_itemized_rows(engine, case_id, ledger)
     catalog = None
     if index_dir is not None:
         catalog = _catalog_for(engine, case_id, case, ledger, index_dir)
@@ -190,6 +191,17 @@ def clean_diagnoses(rows: list[dict]) -> list[dict]:
     return out
 
 
+def _add_itemized_rows(engine, case_id: str, ledger: dict) -> None:
+    """Rows from itemized statements, read from the page text (works on files already processed)."""
+    from .extract.services import itemized_bill_lines
+    from .rag.service import load_case
+    pages, services = load_case(engine, case_id)
+    for s in itemized_bill_lines(pages, services):
+        ledger["services"].append({"date_of_service": s.date_of_service, "cpt": s.cpt, "modifier": s.modifier,
+                                   "units": s.units, "billed_amount": s.billed_amount, "provider": None,
+                                   "page_no": s.citation.page_no, "quote": s.citation.quote, "method": "rules"})
+
+
 def _catalog_for(engine, case_id: str, case: dict, ledger: dict, index_dir) -> dict | None:
     from .catalog import bill_rows, catalog_views, load_catalog
     from .rag.service import load_case
@@ -197,6 +209,8 @@ def _catalog_for(engine, case_id: str, case: dict, ledger: dict, index_dir) -> d
     if not entries:
         return None
     pages, services = load_case(engine, case_id)
+    from .extract.services import itemized_bill_lines
+    services = list(services) + itemized_bill_lines(pages, services)
     by_no = {p.page_no: p for p in pages}
     extra = bill_rows(entries, by_no, services)
     doi = ((case.get("details") or {}).get("date_of_injury") or {}).get("value")

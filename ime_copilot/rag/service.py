@@ -53,6 +53,8 @@ def get_qa(engine, case_id: str, settings, refresh: bool = False, on_progress=No
                 cache = DiskVectorCache(index_path(settings.index_dir, case_id, embed_model))
             from ..db import get_case
             details = (get_case(engine, case_id) or {}).get("details") or {}
+            from ..extract.services import itemized_bill_lines
+            services = list(services) + itemized_bill_lines(pages, services)
             services, extra = with_catalog(pages, services, details, settings.index_dir, case_id)
             _CACHE[case_id] = CaseQA(pages, services, gateway, vector_cache=cache, on_progress=on_progress,
                                      details=details, extra_facts=extra)

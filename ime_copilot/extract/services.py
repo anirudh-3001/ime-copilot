@@ -118,3 +118,42 @@ def extract_services(bill_pages: list[Page], pages_by_no: dict[int, Page], mode:
         kept.append(row)
     kept.sort(key=lambda r: (r.date_of_service, r.cpt))
     return kept, dropped
+
+
+# --------------------------------------------------------------------------- itemized statements
+# "5/29/2024 20553 Inject trigger points, =/>3 $546.00 5/29/2024 J1885 Ketorolac ... $21.00"
+# Date, code (with an optional -modifier), description, dollar amount; several rows may run
+# together on one OCR line, so every match on the page counts.
+_ITEMIZED = re.compile(
+    r"(?<![\d/])(?P<date>\d{1,2}/\d{1,2}/(?:\d{4}|\d{2}))\s+"
+    r"(?P<code>\d{4}[0-9FTU]|[A-V]\d{4})(?:-(?P<mod>[A-Z0-9]{2}))?\s+"
+    r"(?P<desc>[A-Za-z][^$\n]{2,90}?)\s+\$\s?(?P<amount>\d{1,3}(?:,\d{3})*\.\d{2})")
+
+
+def itemized_bill_lines(pages: list[Page], existing: list[ServiceRow] = ()) -> list[ServiceRow]:
+    """Billed rows from itemized statements (date, code, description, $amount), which the
+    CMS-1500 reader doesn't cover. The quote is the row itself, so each row is checked against its
+    page. A charge already in the ledger, or printed again on another copy of the same statement
+    (same date, code and amount), is counted once."""
+    have = {(s.date_of_service, s.cpt, round(s.billed_amount or 0, 2)) for s in existing}
+    rows: list[ServiceRow] = []
+    for page in pages:
+        if page.duplicate_of is not None:
+            continue
+        text = " ".join(page.text.split())
+        for m in _ITEMIZED.finditer(text):
+            try:
+                date = to_iso(m.group("date"))
+                amount = float(m.group("amount").replace(",", ""))
+            except ValueError:
+                continue
+            if not (1990 <= int(date[:4]) <= 2100) or amount <= 0:
+                continue
+            key = (date, m.group("code"), round(amount, 2))
+            if key in have:
+                continue
+            have.add(key)
+            rows.append(ServiceRow(date_of_service=date, cpt=m.group("code"), modifier=m.group("mod"), units=1,
+                                   billed_amount=amount, citation=Citation(page_no=page.page_no, quote=m.group(0)),
+                                   confidence=0.9, method="rules"))
+    return rows

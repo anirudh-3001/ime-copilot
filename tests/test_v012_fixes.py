@@ -121,3 +121,26 @@ def test_model_codes_printed_on_used_pages_are_kept_and_pre_injury_codes_dropped
     codes = {c.code for c in r.cpt_codes}
     assert "20553" in codes and "64999" not in codes
     assert not any("20553" in w for w in r.warnings) and any("64999" in w for w in r.warnings)
+
+
+def test_itemized_statement_rows_are_read_and_copies_counted_once():
+    from ime_copilot.extract.services import itemized_bill_lines
+    from ime_copilot.extract.citations import quote_on_page
+    from ime_copilot.rag.qa import case_facts
+    stmt = ("5/29/2024 20553 Inject trigger points, =/>3 $546.00 5/29/2024 J1885 Ketorolac tromethamine injection $21.00 "
+            "6/5/2024 99214-25 Office visit, est pat - 25 min $445.00\n"
+            "7/3/2024 J1100 Dexamethasone sodium phosphate $10.00 712412024 99214-25 Office visit, est pat $445.00\n"
+            "8/6/2024 20553 Inject trigger points, =/>3 $546.00")
+    copy = Page(page_no=1518, text=stmt)
+    pages = [Page(page_no=1515, text=stmt), copy]
+    existing = [ServiceRow(date_of_service="2024-06-05", cpt="99214", units=1, billed_amount=445.0,
+                           citation=Citation(page_no=9, quote="x"))]
+    rows = itemized_bill_lines(pages, existing)
+    got = sorted((r.date_of_service, r.cpt, r.billed_amount) for r in rows)
+    assert got == [("2024-05-29", "20553", 546.0), ("2024-05-29", "J1885", 21.0),
+                   ("2024-07-03", "J1100", 10.0), ("2024-08-06", "20553", 546.0)]   # OCR-broken date skipped
+    assert all(r.citation.page_no == 1515 for r in rows)                            # second copy not counted
+    assert all(quote_on_page(r.citation, {1515: pages[0]}) for r in rows)
+    assert not any(r.cpt == "99214" for r in rows)                                  # already in the ledger
+    facts = " ".join(f["text"] for f in case_facts(rows, {}))
+    assert "Trigger point / tendon injection (CPT 20553): 2 dates of service" in facts
