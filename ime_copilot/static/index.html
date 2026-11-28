@@ -713,7 +713,8 @@ function mdLite(text, sources, opts = {}) {
       html += inline(li[2]);
       continue;
     }
-    if (stack.length) { html += ' ' + inline(line); continue; }   // continuation of a list item
+    if (stack.length && indent > 0) { html += ' ' + inline(line); continue; }   // indented: continues the item
+    if (stack.length) closeLists();                    // an unindented line after a list starts a paragraph
     para.push(inline(line));
   }
   flushPara(); closeLists();

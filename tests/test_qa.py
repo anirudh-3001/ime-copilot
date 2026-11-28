@@ -325,3 +325,27 @@ def test_question_naming_a_page_reads_that_page_and_its_header_pages():
     assert "signed on p. 1163: Reviewed and signed by: Jane Roe, NP" in seen["user"]
     assert r.method == "model" and "p. 1158" in r.answer and "p. 1163" in r.answer
     assert "24807" not in {c.code for c in r.cpt_codes}          # a provider ID, not a CPT code
+
+
+def test_question_about_one_note_shows_only_that_visits_billed_lines():
+    from ime_copilot.schemas import Citation, Page, ServiceRow
+    pages = [Page(page_no=10, text="For Date of Service Wednesday, March 27, 2024: follow-up visit"),
+             Page(page_no=11, text="Neck pain: 5/10. Plan: trigger point injections in 1-2 weeks."),
+             Page(page_no=12, text="Reviewed and signed by: Jane Roe, NP"),
+             Page(page_no=50, text="Itemized statement 03/27/2024 20553 Trigger point 546.00 04/10/2024 20553 Trigger point 546.00")]
+
+    def row(date, code):
+        return ServiceRow(date_of_service=date, cpt=code, units=1, billed_amount=546.0,
+                          citation=Citation(page_no=50, quote=f"{code} Trigger point 546.00"))
+    services = [row("2024-03-27", "20553"), row("2024-04-10", "20553"), row("2024-04-10", "99214")]
+
+    def model(name, user):
+        if "PASSAGES" not in user:
+            return "{}"
+        f = re.search(r"\[F(\d+)\] Page 11 is part of one note", user).group(1)
+        return json.dumps({"answer": f"Neck pain was 5/10 [F{f}].", "cpt_codes": ["20553", "99214"]})
+    gw = Gateway(_settings(answer="gemma4:26b-a4b"), provider=FakeProvider(model))
+    r = CaseQA(pages, services, gateway=gw, use_embeddings=False).ask("What was the pain level in the note on p. 11?")
+    codes = {c.code: c for c in r.cpt_codes}
+    assert set(codes) == {"20553"}                          # 99214 wasn't billed on that visit
+    assert codes["20553"].billed_lines == 1 and codes["20553"].first_date == "2024-03-27"

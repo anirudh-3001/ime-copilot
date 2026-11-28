@@ -75,7 +75,11 @@ How to answer:
 - When you state a time span, give both dates (e.g. "from 02/21/2024 to 08/03/2026, about ...").
 - Answer the question directly in the first sentence, then give the supporting details.
 - Write clear, complete sentences in a professional clinical tone. Use short bullet points ("- ")
-  for lists of visits, dates, treatments or findings.
+  for lists of visits, dates, treatments or findings. Leave a blank line before each new part of the
+  answer (for example before the plan, after a list of pain levels).
+- When you report items from a section of a record (pain levels by body part, medications,
+  diagnoses, test results, plan items), include every item that section lists, including the ones
+  that are normal, denied or zero; don't pick a few.
 - Be specific: dates, providers, body parts, findings, CPT codes, units and billed amounts.
 - After every fact, put the number of the passage or case fact that directly supports it in square
   brackets, e.g. [2] or [F3]: cite the one or two best sources, not every passage. Use only numbers
@@ -209,6 +213,15 @@ class CaseQA:
         earlier = re.search(r"\b(before|prior|pre-?existing|previous|earlier|history)\b", question, re.IGNORECASE)
         table_rows = self.services if (not doi or earlier) else [x for x in self.services if not x.date_of_service
                                                                  or x.date_of_service >= doi]
+        note_dates = {f["date"] for f in note_facts if f.get("date")}
+        if note_dates:                             # a question about one note: the lines billed for that visit
+            visit_rows = [x for x in self.services if x.date_of_service in note_dates]
+            if visit_rows:
+                table_rows = visit_rows
+                billed = {x.cpt for x in visit_rows}
+                why = {c: w for c, w in why.items() if c in billed or w == "named in the question"}
+                for code in billed:
+                    why.setdefault(code, "billed for this visit")
         result.cpt_codes = [CptRef(**vars(s)) for s in summarize(set(why), self.mentions, table_rows, why)]
         if self.gateway:
             result.model_cost_usd = round(self.gateway.cost_usd - cost_before, 6)
@@ -275,7 +288,9 @@ class CaseQA:
             if sign:
                 text += f" The note is signed on p. {sign[0]}: {sign[1]}"
                 sources.append(sign)
-            facts.append({"text": text, "sources": sources})
+            found = sorted(_dates(head)) if head else []
+            date = f"{found[0][0]:04d}-{found[0][1]:02d}-{found[0][2]:02d}" if found else None
+            facts.append({"text": text, "sources": sources, "date": date})
         return facts
 
     def _starts_note(self, page_no: int) -> bool:
