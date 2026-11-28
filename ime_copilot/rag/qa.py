@@ -146,6 +146,9 @@ class CaseQA:
         query = standalone + (" " + " ".join(topic_codes[:20]) if topic_codes else "")
         hits = _merge_hits([self.index.search(query, k=k)] + [self.index.search(q, k=5) for q in searches],
                            limit=k + 2)
+        named = self._named_page_hits(question)
+        if named:                     # "the note on p. 1161": read that page and the pages around it first
+            hits = _merge_hits([named, hits], limit=len(named) + k)
         searched = sorted({h.passage.page_no for h in hits})
         result = AskResult(question=question, answer=NOT_FOUND, method="extractive", searched_pages=searched,
                            warnings=list(self.notes))
@@ -209,6 +212,22 @@ class CaseQA:
         if self.gateway:
             result.model_cost_usd = round(self.gateway.cost_usd - cost_before, 6)
         return result
+
+    def _named_page_hits(self, question: str) -> list[Hit]:
+        """Passages of pages the question names, plus the two pages before (where a note's header with
+        its date and provider usually is) and the page after."""
+        nums = [int(n) for n in re.findall(r"\b(?:p|pg|page)s?\.?\s*(\d{1,5})\b", question, re.IGNORECASE)][:3]
+        if not nums:
+            return []
+        by_page: dict[int, list] = {}
+        for passage in self.index.passages:
+            by_page.setdefault(passage.page_no, []).append(passage)
+        out: list[Hit] = []
+        for n in nums:
+            for page in (n, n - 1, n - 2, n + 1):
+                for passage in by_page.get(page, [])[: (3 if page == n else 1)]:
+                    out.append(Hit(passage=passage, score=1.0))
+        return out
 
     # ------------------------------------------------------------------ search planning
     def _plan(self, question: str, history: list[dict]) -> tuple[str, list[str]]:
