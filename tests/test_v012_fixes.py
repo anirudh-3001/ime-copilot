@@ -201,3 +201,27 @@ def test_unnamed_bill_rows_take_a_known_name_printed_on_their_page_and_each_prov
     assert facts[combined - 1]["sources"] == [] and "not named on the bill $50.00" in facts[combined - 1]["text"]
     text, sources, _ = _resolve_passage_markers(f"Hunter billed $24,600.00 [F{hunter}].", [], pages, facts)
     assert [s.page for s in sources] == [1327]
+
+
+def test_cpt_table_counts_lines_from_the_injury_on_unless_asked_about_earlier_care():
+    import json
+    from ime_copilot.gateway import FakeProvider, Gateway
+    from ime_copilot.rag.qa import CaseQA
+    def row(d, amt, page):
+        return ServiceRow(date_of_service=d, cpt="99203", units=1, billed_amount=amt,
+                          citation=Citation(page_no=page, quote=f"{d} 99203 office visit ${amt:,.2f}"))
+    pages = [Page(page_no=1, text="01/07/2018 99203 office visit $170.00 billed"),
+             Page(page_no=2, text="02/21/2024 99203 office visit $175.00 billed after the accident")]
+    services = [row("2018-01-07", 170.0, 1), row("2024-02-21", 175.0, 2)]
+
+    def model(name, user):
+        if "PASSAGES" not in user:
+            return "{}"
+        n = __import__("re").search(r"\[(\d+)\] \(p\. 2,", user).group(1)
+        return json.dumps({"answer": f"An office visit was billed [{n}].", "cpt_codes": ["99203"]})
+    gw = Gateway(Settings(provider="local", models={"answer": "m"}), provider=FakeProvider(model))
+    qa = CaseQA(pages, services, gateway=gw, use_embeddings=False, details={"date_of_injury": {"value": "2024-02-20"}})
+    after = {c.code: c for c in qa.ask("What office visits were billed?").cpt_codes}["99203"]
+    assert after.billed_lines == 1 and after.billed_total == 175.0 and after.first_date == "2024-02-21"
+    before = {c.code: c for c in qa.ask("What office visits were billed before the accident?").cpt_codes}["99203"]
+    assert before.billed_lines == 2

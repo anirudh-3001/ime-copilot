@@ -201,7 +201,11 @@ class CaseQA:
                 if rows and all(s.date_of_service < doi for s in rows) and why[code] not in (
                         "named in the question", "named in the answer"):
                     del why[code]
-        result.cpt_codes = [CptRef(**vars(s)) for s in summarize(set(why), self.mentions, self.services, why)]
+        # Billed lines in the table: from the date of injury on, unless the question is about earlier care.
+        earlier = re.search(r"\b(before|prior|pre-?existing|previous|earlier|history)\b", question, re.IGNORECASE)
+        table_rows = self.services if (not doi or earlier) else [x for x in self.services if not x.date_of_service
+                                                                 or x.date_of_service >= doi]
+        result.cpt_codes = [CptRef(**vars(s)) for s in summarize(set(why), self.mentions, table_rows, why)]
         if self.gateway:
             result.model_cost_usd = round(self.gateway.cost_usd - cost_before, 6)
         return result
