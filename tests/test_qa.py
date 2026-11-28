@@ -370,3 +370,31 @@ def test_page_after_a_signed_note_is_a_different_record():
     assert "runs from p. 1181 to p. 1186" in seen["user"]
     if "(p. 1187," in seen["user"]:
         assert "(p. 1187, " in seen["user"] and "a different record)" in seen["user"]
+
+
+def test_label_values_are_checked_against_the_row_on_the_page():
+    from ime_copilot.rag.qa import fix_label_values
+    from ime_copilot.schemas import Page
+    page = Page(page_no=1187, text="SUBJECTIVE\n"
+                "2  |  Back Left Lower Thoracic Region  | Dull Ache, Stiffness\n"
+                "4  |  Back Right Lower Cervical Region  |\n"
+                "4  |  Back Left Lower Cervical Region  |\n"
+                "Neck pain: 5/10 is constant with worst pain rated at a 8-9/10 described as dull.\n"
+                "Upper/middle/lower back pain: upper 5, middle 0-1, lower 5-6/10 is constant\n"
+                "Date of Service 03/27/2024")
+    answer = ("- Back Left Lower Cervical: 2 p. 1187\n- Back Left Lower Thoracic: 4 p. 1187\n"
+              "- Back Right Lower Cervical: 4 p. 1187\n- Neck pain: 5/10 constant, worst 8-9/10 p. 1187\n"
+              "- Middle back pain: 0-1/10 p. 1187\n- Date: 03/27/2024 p. 1187\n- Neck pain: 7/10 p. 1187")
+    fixed, notes = fix_label_values(answer, {1187: page})
+    lines = fixed.split("\n")
+    assert lines[0] == "- Back Left Lower Cervical: 4 p. 1187"
+    assert lines[1] == "- Back Left Lower Thoracic: 2 p. 1187"
+    assert lines[2:6] == answer.split("\n")[2:6]            # right values and dates are left alone
+    assert lines[6] == "- Neck pain: 7/10 p. 1187"         # row has several numbers: not guessed
+    assert len(notes) == 2
+
+
+def test_page_stamps_are_not_shown_to_the_model():
+    from ime_copilot.rag.qa import _STAMP
+    text = "ASSESSMENT\nThe patient has been diagnosed as follows:\nPat Doe-Chiropractic Rehab Center-00036\n"
+    assert "00036" not in _STAMP.sub("", text) and "diagnosed as follows" in _STAMP.sub("", text)

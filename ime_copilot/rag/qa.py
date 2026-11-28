@@ -77,6 +77,10 @@ How to answer:
 - Write clear, complete sentences in a professional clinical tone. Use short bullet points ("- ")
   for lists of visits, dates, treatments or findings. Leave a blank line before each new part of the
   answer (for example before the plan, after a list of pain levels).
+- Copy each value from the line it belongs to (in a table, the number on the same row as the
+  label), and copy comparisons exactly as written (less/more, better/worse, improved/worsened,
+  increased/decreased, denies/reports).
+- A line such as 'Name-Clinic Name-00036' at the bottom of a page is a page stamp, not content.
 - When you report items from a section of a record (pain levels by body part, medications,
   diagnoses, test results, plan items), include every item that section lists, including the ones
   that are normal, denied or zero; don't pick a few.
@@ -215,14 +219,20 @@ class CaseQA:
                                                                  or x.date_of_service >= doi]
         note_dates = {f["date"] for f in note_facts if f.get("date")}
         one_visit = False
-        if note_dates:                             # a question about one note: the lines billed for that visit
-            visit_rows = [x for x in self.services if x.date_of_service in note_dates]
-            if visit_rows:
+        if note_dates:                             # a question about one note: that visit's codes and bill lines
+            note_pages = {p for f in note_facts if f.get("pages") for p in range(f["pages"][0], f["pages"][1] + 1)}
+            note_codes = {m.code for m in self.mentions if m.page_no in note_pages}
+            note_text = " ".join(self.pages_by_no[p].text for p in note_pages if p in self.pages_by_no)
+            note_codes |= {c for c in why if re.search(rf"(?<![\w.(-]){re.escape(c)}(?![\w)-])", note_text)}
+            same_day = [x for x in self.services if x.date_of_service in note_dates]
+            visit_rows = [x for x in same_day if x.cpt in note_codes] if note_codes else same_day
+            if visit_rows or note_codes:
                 table_rows, one_visit = visit_rows, True
-                billed = {x.cpt for x in visit_rows}
-                why = {c: w for c, w in why.items() if c in billed or w == "named in the question"}
-                for code in billed:
-                    why.setdefault(code, "billed for this visit")
+                keep = note_codes | {x.cpt for x in visit_rows}
+                why = {c: w for c, w in why.items() if c in keep or w == "named in the question"}
+                for code in keep:
+                    why.setdefault(code, "billed for this visit" if any(x.cpt == code for x in visit_rows)
+                                   else "on this note")
         summary = summarize(set(why), self.mentions, table_rows, why)
         if one_visit:  # one visit: the pages of that visit's lines and note
             note_pages = {p for f in note_facts if f.get("pages") for p in range(f["pages"][0], f["pages"][1] + 1)}
@@ -253,7 +263,7 @@ class CaseQA:
                 out.append(Hit(passage=passage, score=1.0))
 
         for n in nums:
-            for passage in by_page.get(n, [])[:3]:
+            for passage in by_page.get(n, [])[:5]:
                 add(passage)
             start = self._note_start(n)
             for page in range(start, n):           # the header page (3 passages: it holds the subjective
@@ -365,7 +375,8 @@ class CaseQA:
             kind = _PAGE_TYPE_LABEL.get(getattr(page, "page_type", "other") or "other", "record")
             other = ranges and not any(a <= h.passage.page_no <= b for a, b in ranges)
             return f"(p. {h.passage.page_no}, {kind}{', a different record' if other else ''})"
-        passages = "\n\n".join(f"[{i}] {header(h)}\n{h.passage.text}" for i, h in enumerate(hits, 1))
+        passages = "\n\n".join(f"[{i}] {header(h)}\n{_STAMP.sub('', h.passage.text).strip()}"
+                                 for i, h in enumerate(hits, 1))
         codes_here = sorted({m.code for m in self.mentions if m.page_no in searched})
         facts = "\n".join(f"[F{i}] {f['text']}" for i, f in enumerate(all_facts, 1)) or "none"
         convo = "\n".join(f"Q: {h['question']}\nA: {str(h.get('answer', ''))[:600]}" for h in history or [])
@@ -425,6 +436,8 @@ class CaseQA:
 
         answer, span_notes = fix_time_spans(answer)
         result.warnings += span_notes
+        answer, value_notes = fix_label_values(answer, self.pages_by_no)
+        result.warnings += value_notes
         cited_pages = {s.page for s in sources}
         cited_text = (" ".join(self.pages_by_no[p].text for p in cited_pages if p in self.pages_by_no) + " "
                       + " ".join(h.passage.text for h in hits) + " " + " ".join(f["text"] for f in all_facts))
@@ -511,6 +524,45 @@ def _format_span(days: float) -> str:
     parts = ([f"{years} year{'s' if years != 1 else ''}"] if years else []) + \
             ([f"{months} month{'s' if months != 1 else ''}"] if months else [])
     return "about " + " and ".join(parts)
+
+
+_STAMP = re.compile(r"^[ \t]*[A-Z][A-Za-z.' ]{1,40}-[A-Z][\w&.,' ]{1,60}-\d{4,6}[^\w\n]*$", re.MULTILINE)
+_LABEL_VALUE = re.compile(
+    r"^(?P<pre>\s*(?:[-*•]|\d{1,2}[.)])?\s*(?:\*\*)?)(?P<label>[A-Za-z][A-Za-z /&'-]{2,60}?)(?:\*\*)?:\s*(?:\*\*)?"
+    r"(?P<val>\d{1,2}(?:\.\d)?(?:\s*-\s*\d{1,2})?)(?P<unit>/10)?(?![\d/:.,]\d|\d)")
+_ROW_NUM = re.compile(r"(?<![\w./$-])(\d{1,2}(?:\.\d)?(?:\s*-\s*\d{1,2})?)(?:/10)?(?![\w$]|[/:.,]\d)")
+_LABEL_SKIP = {"the", "of", "and", "a", "an", "at", "in", "on", "to", "was", "were", "rated"}
+
+
+def fix_label_values(text: str, pages_by_no: dict) -> tuple[str, list[str]]:
+    """'Back Left Lower Cervical: 2' against the cited page's row '4 | Back Left Lower Cervical Region':
+    when no row with all the label's words has the stated value, and those rows agree on one number,
+    the number is corrected to the one printed. Otherwise the line is left as it is."""
+    out, notes = [], []
+    for line in text.split("\n"):
+        m = _LABEL_VALUE.match(line)
+        pages = [int(x) for x in re.findall(r"\bp\.\s*(\d{1,5})\b", line)]
+        if m and pages:
+            want = [w for w in re.findall(r"[a-z]+", m.group("label").lower()) if w not in _LABEL_SKIP]
+            val = re.sub(r"\s+", "", m.group("val"))
+            rows = []
+            for p in pages:
+                for row in (pages_by_no[p].text.splitlines() if p in pages_by_no else []):
+                    toks = re.findall(r"[a-z]+", row.lower())
+                    if want and all(w in toks for w in want):
+                        nums = [re.sub(r"\s+", "", n) for n in _ROW_NUM.findall(row)]
+                        if nums:
+                            rows.append((len(toks), nums, p))
+            if rows and not any(val in nums for _, nums, _ in rows):
+                fewest = min(r[0] for r in rows)
+                best = {tuple(nums) for size, nums, _ in rows if size == fewest}
+                if len(best) == 1 and len(next(iter(best))) == 1:
+                    right = next(iter(best))[0]
+                    page = next(p for size, nums, p in rows if size == fewest)
+                    line = line[:m.start("val")] + right + line[m.end("val"):]
+                    notes.append(f"Corrected {m.group('label').strip()} from {val} to {right}, as printed on p. {page}.")
+        out.append(line)
+    return "\n".join(out), notes
 
 
 def fix_time_spans(text: str) -> tuple[str, list[str]]:
