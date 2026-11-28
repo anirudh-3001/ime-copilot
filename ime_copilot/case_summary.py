@@ -73,6 +73,7 @@ Rules:
   (e.g. "The records show no treatment between ... and ..."), not as medical conclusions on
   causation, necessity or impairment: those are the physician's.
 
+Inside text values never use the double-quote character; use single quotes ('like this') when quoting the records, so the JSON stays valid.
 Reply with JSON only: {"summary": "<the summary, with [n] markers>"}"""
 
 

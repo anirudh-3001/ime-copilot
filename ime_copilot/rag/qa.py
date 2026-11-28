@@ -90,6 +90,7 @@ How to answer:
 - Do not give your own medical opinion on causation, necessity, MMI or impairment; report and
   organize what the records say, including any opinions the records themselves contain.
 
+Inside text values never use the double-quote character; use single quotes ('like this') when quoting the records, so the JSON stays valid.
 Reply with JSON only:
 {"answer": "<answer with [n] markers>", "cpt_codes": ["<CPT/HCPCS codes from the material that relate to the question>"]}""" % NOT_FOUND
 
@@ -241,6 +242,13 @@ class CaseQA:
                 f"CPT/HCPCS codes found on these pages: {', '.join(codes_here) or 'none'}")
         try:
             reply = self.gateway.complete_json(task, _SYSTEM, user, max_tokens=1500)
+            if isinstance(reply, dict) and looks_cut_off(str(reply.get("answer", ""))):
+                # A double quote inside the text ends the JSON string early: ask once more.
+                again = self.gateway.complete_json(
+                    task, _SYSTEM, user + "\n\nYour previous answer was cut off mid-sentence. Write the complete "
+                    "answer and do not use any double-quote characters inside it.", max_tokens=1500)
+                if isinstance(again, dict) and len(str(again.get("answer", ""))) > 20:
+                    reply = again
         except (GatewayError, ValueError) as err:
             result.warnings.append(f"{task} model unavailable: {err}")
             return None
@@ -249,6 +257,9 @@ class CaseQA:
             return None
 
         answer = str(reply.get("answer", "")).strip()
+        if looks_cut_off(answer):
+            result.warnings.append("The answer appears to be cut off mid-sentence; ask again or ask more narrowly.")
+            answer = answer.rstrip() + " …"
         not_found = normalize(answer).startswith(normalize(NOT_FOUND)[:40])
         answer, sources, bad = _resolve_passage_markers(answer, hits, self.pages_by_no, self.facts)
 
@@ -399,6 +410,17 @@ def _best_line(text: str, terms: set[str], max_len: int = 300) -> str:
         return text.strip()[:max_len]
     best = max(candidates, key=lambda c: (len(terms & set(tokenize(c))), -len(c)))
     return best[:max_len]
+
+
+def looks_cut_off(text: str) -> bool:
+    """An answer that stops mid-sentence (no closing punctuation, last line not a heading or list label)."""
+    t = re.sub(r"\s*\[\s*F?\s?\d{1,3}(?:\s*[,;-]\s*F?\s?\d{1,3})*\s*\]\s*$", "", (text or "").rstrip())
+    if len(t) < 40 or t.startswith(NOT_FOUND[:30]):
+        return False
+    last = t.splitlines()[-1].strip()
+    if last.endswith((".", "!", "?", ")", "]", ":", "*", "'", "\u2019", "\u201d")) or re.search(r"\d$", last):
+        return False
+    return len(last.split()) >= 3
 
 
 def _merge_hits(results: list[list[Hit]], limit: int) -> list[Hit]:

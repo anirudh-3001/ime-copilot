@@ -266,3 +266,31 @@ def test_span_fix_keeps_markdown_line_breaks():
     assert "about 2 years and 5 months" in text and len(notes) == 1
     same, none = fix_time_spans("## A\n- b. c\n\n- d")
     assert same == "## A\n- b. c\n\n- d" and none == []
+
+
+def test_cut_off_answer_is_retried_then_flagged(processed):
+    from ime_copilot.rag.qa import looks_cut_off
+    assert looks_cut_off("Mechanism: the claimant was rear-ended [2]. Impact details: the claimant reported that traffic was")
+    assert not looks_cut_off("The claimant was rear-ended on 02/20/2024 [2].")
+    assert not looks_cut_off("Findings:\n- **Airbags:**")
+    calls = []
+
+    def model(name, user):
+        if "PASSAGES" not in user:
+            return "{}"
+        calls.append(user)
+        n = re.search(r"\[(\d+)\] \(p\. 3,", user).group(1)
+        if len(calls) == 1:                                   # first reply stops at an inner quote
+            return json.dumps({"answer": f"The MRI was done [{n}]. The report says the canal was", "cpt_codes": []})
+        return json.dumps({"answer": f"The MRI was done and the report describes the canal as 'narrowed' [{n}].",
+                           "cpt_codes": []})
+    gw = Gateway(_settings(answer="gemma4:26b-a4b"), provider=FakeProvider(model))
+    r = CaseQA(*processed, gateway=gw, use_embeddings=False).ask("What did the MRI show?")
+    assert len(calls) == 2 and "cut off" in calls[1] and "'narrowed'" in r.answer
+    assert not any("cut off" in w for w in r.warnings)
+
+    gw2 = Gateway(_settings(answer="gemma4:26b-a4b"), provider=FakeProvider(
+        lambda name, user: "{}" if "PASSAGES" not in user else json.dumps(
+            {"answer": "The MRI was done [%s]. The report says the canal was" % re.search(r"\[(\d+)\] \(p\. 3,", user).group(1)})))
+    r2 = CaseQA(*processed, gateway=gw2, use_embeddings=False).ask("What did the MRI show?")
+    assert r2.answer.endswith("…") and any("cut off" in w for w in r2.warnings)

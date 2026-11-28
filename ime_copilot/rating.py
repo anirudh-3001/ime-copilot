@@ -55,6 +55,7 @@ From the FACT SHEET and numbered PASSAGES, list what the records say that matter
 permanent impairment, grouped by injured body part (e.g. "Lumbar spine", "Cervical spine",
 "Right shoulder"). Use only what the material says.
 
+Inside text values never use the double-quote character; use single quotes ('like this') when quoting the records, so the JSON stays valid.
 Reply with JSON only:
 {"body_parts": [{"name": "<body part>",
    "diagnoses": ["<finding with source marker>"], "surgery": [...], "imaging": [...],
@@ -69,6 +70,7 @@ You are given the rating inputs found in the claim file (by body part) and numbe
 the reference library [G1], [G2] ... For each body part, explain how the reference says it should be
 rated. Use only what the reference passages say; if they don't cover something, say so.
 
+Inside text values never use the double-quote character; use single quotes ('like this') when quoting the records, so the JSON stays valid.
 Reply with JSON only:
 {"body_parts": [{"name": "<body part, as in the inputs>",
    "method": "<2-4 sentences: which chapter/section and approach applies, with [Gn] markers>",

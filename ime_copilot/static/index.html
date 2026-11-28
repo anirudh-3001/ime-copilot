@@ -97,23 +97,35 @@
   @media (prefers-color-scheme: dark) { .q, .btn:not(.ghost) { color:#10161d; } }
   .a { background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:16px 18px; box-shadow:var(--shadow); }
   .a .text { white-space:pre-wrap; }
-  .a .answer { font-size:15px; line-height:1.6; }
+  .a { padding:18px 20px 14px; }
+  .a .answer { font-size:15px; line-height:1.65; }
   .a .answer p { margin:0 0 10px; }
-  .a .answer p.lead { font-size:16px; font-weight:500; padding:10px 12px; border-left:3px solid var(--accent);
-    background:var(--accent-soft); border-radius:0 8px 8px 0; }
-  .a .answer h3 { font-size:13px; text-transform:uppercase; letter-spacing:.05em; color:var(--muted); margin:16px 0 6px; }
-  .a .answer ul, .a .answer ol { margin:4px 0 10px; padding-left:22px; }
-  .a .answer li { margin:4px 0; }
+  .a .answer p:last-child { margin-bottom:0; }
+  .a .answer p.lead { font-size:15.5px; font-weight:550; margin-bottom:12px; }
+  .a .answer h3 { font-size:14px; font-weight:650; margin:14px 0 4px; color:var(--text); }
+  .a .answer ul, .a .answer ol { margin:2px 0 10px; padding-left:20px; }
+  .a .answer li { margin:5px 0; padding-left:2px; }
+  .a .answer li::marker { color:var(--muted); }
   .a .answer li > ul, .a .answer li > ol { margin:4px 0 2px; }
   .a .answer b { font-weight:650; }
-  details.fold { border-top:1px solid var(--line); margin-top:12px; padding-top:8px; }
-  details.fold > summary { cursor:pointer; font-size:12px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted);
-    font-weight:600; padding:2px 0 6px; }
-  details.fold > summary .count { display:inline-block; min-width:18px; padding:0 6px; margin-left:4px; border-radius:999px;
-    background:var(--sunk); color:var(--text); text-align:center; letter-spacing:0; }
-  details.fold.notes ul { margin:2px 0 4px; padding-left:20px; font-size:13px; color:var(--warn); }
-  table.cpt td { padding:6px 8px; } .src .quote { color:var(--text); }
-  .copy-ans { padding:3px 10px; font-size:12px; margin-left:auto; }
+  .afoot { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin-top:14px; padding-top:10px; border-top:1px solid var(--line); font-size:12.5px; }
+  .afoot .sep { width:1px; height:16px; background:var(--line); margin:0 4px; }
+  .afoot .meta { color:var(--muted); margin-left:auto; }
+  .ok-dot { color:var(--ok); font-weight:600; }
+  .warn-dot { color:var(--warn); font-weight:600; }
+  .nw { white-space:nowrap; }
+  .chiptab { border:1px solid var(--line); background:var(--panel); color:var(--text); border-radius:999px; padding:3px 11px;
+    font-size:12.5px; font-weight:500; }
+  .chiptab:hover { border-color:var(--accent); color:var(--accent); }
+  .chiptab.on { background:var(--accent-soft); border-color:transparent; color:var(--accent); font-weight:600; }
+  .chiptab.warn { color:var(--warn); } .chiptab.warn.on { background:var(--warn-soft); }
+  .panel { margin-top:10px; padding:10px 12px; background:var(--sunk); border-radius:10px; }
+  .panel table.cpt { font-size:13px; } .panel table.cpt th { background:transparent; }
+  .panel table.cpt td, .panel table.cpt th { padding:6px 8px; } .panel .r { text-align:right; }
+  .panel td.pages { white-space:nowrap; }
+  .panel .src { border-bottom-color:var(--line); } .panel .src:last-child { border-bottom:0; }
+  .panel .quote { color:var(--text); font-size:13px; }
+  .panel ul.notes { margin:0; padding-left:18px; font-size:13px; color:var(--warn); } .panel ul.notes li { margin:3px 0; }
   .pg { display:inline-block; padding:0 6px; margin:0 1px; border-radius:6px; background:var(--accent-soft); color:var(--accent);
     font-size:12.5px; font-weight:600; border:0; line-height:1.6; vertical-align:baseline; white-space:nowrap; }
   .pg:hover { outline:1px solid var(--accent); }
@@ -469,6 +481,7 @@ async function ask(q) {
       headers: {'Content-Type': 'application/json'}, body: JSON.stringify({question: q, history: hist.slice(-3)})});
     hist.push({question: q, answer: d.answer});
     el.querySelector('.a').innerHTML = answerHtml(d, (performance.now() - t0) / 1000);
+    wireAnswer(el);
     const cp = el.querySelector('.copy-ans');
     if (cp) cp.onclick = async () => {
       const plain = d.answer.replace(/\*\*/g, '') + (d.cpt_codes.length ? '\n\nCPT: ' + d.cpt_codes.map(c => c.code).join(', ') : '');
@@ -486,29 +499,41 @@ async function ask(q) {
 function pageBtn(n, quote) { return `<button class="pg" data-page="${n}" data-quote="${esc(quote || '')}">p. ${n}</button>`; }
 
 function answerHtml(d, secs) {
-  const methods = {
-    model: ['ok', 'Verified against the file'], escalated: ['ok', 'Verified (second model)'],
-    extractive: ['warn', 'Matching passages (no model)'], unverified: ['warn', 'Not verified: showing passages'] };
-  const [cls, label] = methods[d.method] || ['warn', d.method];
-  const body = (d.method === 'model' || d.method === 'escalated')
-    ? `<div class="md answer">${mdLite(d.answer, d.sources, {lead: true})}</div>`
+  const verified = d.method === 'model' || d.method === 'escalated';
+  const body = verified
+    ? `<div class="md answer">${mdLite(d.answer, d.sources, {lead: /\n\s*\n|\n\s*[-*•\d]/.test(d.answer.trim())})}</div>`
     : `<div class="answer text">${withPages(d.answer, d.sources)}</div>`;
-  const cpt = d.cpt_codes.length ? `<details class="fold" open><summary>Related CPT / HCPCS codes <span class="count">${d.cpt_codes.length}</span></summary>
-    <div class="tablewrap"><table class="cpt"><thead><tr><th>Code</th><th>Type</th><th>Billed</th><th>Dates</th><th>Pages</th></tr></thead><tbody>` +
-    d.cpt_codes.map(c => `<tr><td class="code">${esc(c.code)}</td><td>${esc(c.category)}</td>
-      <td class="num">${c.billed_lines ? `<b>${money(c.billed_total)}</b><div class="muted small">${c.billed_lines} line${c.billed_lines > 1 ? 's' : ''} · ${c.units} unit${c.units > 1 ? 's' : ''}</div>` : '<span class="muted">mentioned only</span>'}</td>
-      <td class="num">${c.first_date ? esc(c.first_date) + (c.last_date && c.last_date !== c.first_date ? `<div class="muted small">to ${esc(c.last_date)}</div>` : '') : '–'}</td>
-      <td>${c.pages.slice(0, 4).map(p => pageBtn(p)).join('')}${c.pages.length > 4 ? ` <span class="muted small">+${c.pages.length - 4}</span>` : ''}</td></tr>`).join('') +
-    '</tbody></table></div></details>' : '';
-  const src = d.sources.length ? `<details class="fold"><summary>Sources quoted from the file <span class="count">${d.sources.length}</span></summary>` +
-    d.sources.map(s => `<div class="src">${pageBtn(s.page, s.quote)}<div class="quote">“${esc(s.quote)}”</div></div>`).join('') + '</details>' : '';
-  const warns = d.warnings.length ? `<details class="fold notes" ${d.method === 'model' ? '' : 'open'}><summary>Checks and notes <span class="count">${d.warnings.length}</span></summary>
-    <ul>${d.warnings.map(w => `<li>${esc(w)}</li>`).join('')}</ul></details>` : '';
-  return `${body}${cpt}${src}${warns}
-    <div class="badges"><span class="badge ${cls}">${esc(label)}</span>
-      ${d.model ? `<span>${esc(d.model)}</span>` : ''}<span>${secs.toFixed(1)} s</span>
-      <span title="${esc(d.searched_pages.join(', '))}">${d.searched_pages.length} pages searched</span>
-      <button class="btn ghost copy-ans" title="Copy the answer as text">Copy</button></div>`;
+
+  const billed = d.cpt_codes.some(c => c.billed_lines);
+  const panels = [];
+  if (d.cpt_codes.length) panels.push({id: 'cpt', label: `${d.cpt_codes.length} CPT code${d.cpt_codes.length > 1 ? 's' : ''}`, open: billed,
+    html: `<div class="tablewrap"><table class="cpt"><thead><tr><th>Code</th><th>Type</th><th class="r">Billed</th><th>Dates</th><th>Pages</th></tr></thead><tbody>` +
+      d.cpt_codes.map(c => `<tr><td class="code">${esc(c.code)}</td><td>${esc(c.category)}</td>
+        <td class="num r">${c.billed_lines ? `${money(c.billed_total)}<div class="muted small">${c.billed_lines} line${c.billed_lines > 1 ? 's' : ''}</div>` : '<span class="muted small">not billed</span>'}</td>
+        <td class="num">${c.first_date ? esc(c.first_date) + (c.last_date && c.last_date !== c.first_date ? `<div class="muted small">to ${esc(c.last_date)}</div>` : '') : '<span class="muted">–</span>'}</td>
+        <td class="pages">${c.pages.slice(0, 3).map(p => pageBtn(p)).join('')}${c.pages.length > 3 ? `<span class="muted small"> +${c.pages.length - 3}</span>` : ''}</td></tr>`).join('') +
+      '</tbody></table></div>'});
+  if (d.sources.length) panels.push({id: 'src', label: `${d.sources.length} source${d.sources.length > 1 ? 's' : ''}`, open: false,
+    html: d.sources.map(s => `<div class="src">${pageBtn(s.page, s.quote)}<div class="quote">${esc(s.quote)}</div></div>`).join('')});
+  if (d.warnings.length) panels.push({id: 'notes', label: `${d.warnings.length} note${d.warnings.length > 1 ? 's' : ''}`, open: !verified, warn: true,
+    html: `<ul class="notes">${d.warnings.map(w => `<li>${esc(w)}</li>`).join('')}</ul>`});
+
+  const chips = panels.map(pn => `<button class="chiptab${pn.open ? ' on' : ''}${pn.warn ? ' warn' : ''}" data-panel="${pn.id}" aria-expanded="${pn.open}">${esc(pn.label)}</button>`).join('');
+  const boxes = panels.map(pn => `<div class="panel" data-panel="${pn.id}" ${pn.open ? '' : 'hidden'}>${pn.html}</div>`).join('');
+  const status = verified ? `<span class="ok-dot">✓ Checked against the file</span>` : `<span class="warn-dot">! Not verified</span>`;
+  return `${body}
+    <div class="afoot">${status}<span class="sep"></span>${chips}
+      <span class="meta">${secs.toFixed(0)} s · ${d.searched_pages.length} pages searched</span>
+      <button class="chiptab copy-ans" title="Copy the answer as text">Copy</button></div>
+    ${boxes}`;
+}
+
+function wireAnswer(el) {
+  el.querySelectorAll('.chiptab[data-panel]').forEach(b => b.onclick = () => {
+    const box = el.querySelector(`.panel[data-panel="${b.dataset.panel}"]`);
+    const open = box.hidden;
+    box.hidden = !open; b.classList.toggle('on', open); b.setAttribute('aria-expanded', String(open));
+  });
 }
 
 /* page viewer */
@@ -644,7 +669,9 @@ function withPages(text, sources) {
   const quoteFor = {}; (sources || []).forEach(s => { if (!quoteFor[s.page]) quoteFor[s.page] = s.quote; });
   text = String(text || '').replace(/\s*\[\s*F?\s?\d{1,3}(?:\s*[,;-]\s*F?\s?\d{1,3})*\s*\]/gi, '');   // leftover source markers
   return esc(text).replace(/\(\s*p(?:age|g)?\.?\s*(\d{1,5})\s*\)/gi, (m, n) => pageBtn(n, quoteFor[n]))
-                  .replace(/(^|[^>])\bp\.\s*(\d{1,5})\b/g, (m, pre, n) => pre + pageBtn(n, quoteFor[n]));
+                  .replace(/(^|[^>])\bp\.\s*(\d{1,5})\b/g, (m, pre, n) => pre + pageBtn(n, quoteFor[n]))
+                  // keep a full stop or comma on the same line as the page button before it
+                  .replace(/(<button class="pg"[^>]*>[^<]*<\/button>)\s*([.,;:)])/g, '<span class="nw">$1$2</span>');
 }
 
 function mdLite(text, sources, opts = {}) {
