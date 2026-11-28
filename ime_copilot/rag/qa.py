@@ -81,7 +81,9 @@ How to answer:
   brackets, e.g. [2] or [F3]: cite the one or two best sources, not every passage. Use only numbers
   that exist. Never write page numbers yourself. The overview
   and conversation are background only: don't cite them, cite the passage or fact instead.
-- For dates, timelines, "how long", counts and totals, use the CASE FACTS. "Until now" means up
+- For dates, timelines, "how long", counts and totals, use the CASE FACTS. When the question asks
+  which dates or how many, list every date the CASE FACTS give for that treatment (they cover the
+  whole file), not only the dates in the passages, and give the count. "Until now" means up
   to the most recent date in the file; say what that date is.
 - Use only what the given material says. If it partly answers, give that part and say what is
   not found. If it does not answer the question at all, reply exactly: "%s"
@@ -503,9 +505,10 @@ def case_facts(services: list[ServiceRow], details: dict) -> list[dict]:
     for label, g in sorted(groups.items(), key=lambda kv: -len(kv[1]))[:10]:
         codes = sorted({s.cpt for s in g})
         g_dates = sorted({s.date_of_service for s in g})
+        listed = g_dates if len(g_dates) <= 30 else g_dates[:20] + ["..."] + g_dates[-8:]
         facts.append({"text": f"{label} (CPT {', '.join(codes[:6])}): {len(g_dates)} dates of service, {len(g)} lines, "
                               f"{sum(s.units for s in g)} units, ${sum(s.billed_amount or 0 for s in g):,.2f} billed, "
-                              f"from {g[0].date_of_service} to {g[-1].date_of_service}",
+                              f"from {g[0].date_of_service} to {g[-1].date_of_service}; dates: {', '.join(listed)}",
                       "sources": [(g[0].citation.page_no, g[0].citation.quote),
                                   (g[-1].citation.page_no, g[-1].citation.quote)]})
     providers: dict[str, list[ServiceRow]] = {}

@@ -144,3 +144,13 @@ def test_itemized_statement_rows_are_read_and_copies_counted_once():
     assert not any(r.cpt == "99214" for r in rows)                                  # already in the ledger
     facts = " ".join(f["text"] for f in case_facts(rows, {}))
     assert "Trigger point / tendon injection (CPT 20553): 2 dates of service" in facts
+
+
+def test_fact_sheet_lists_every_date_of_a_treatment():
+    from ime_copilot.rag.qa import case_facts
+    dates = [f"2024-{m:02d}-{d:02d}" for m, d in [(3, 11), (3, 27), (4, 15), (4, 26), (5, 22), (5, 29), (6, 5),
+                                                  (6, 13), (6, 24), (7, 3), (7, 24), (8, 6)]]
+    rows = [ServiceRow(date_of_service=d, cpt="20553", units=1, billed_amount=546.0,
+                       citation=Citation(page_no=1518, quote=f"{d} 20553 Inject trigger points $546.00")) for d in dates]
+    text = next(f["text"] for f in case_facts(rows, {}) if f["text"].startswith("Trigger point"))
+    assert "12 dates of service" in text and all(d in text for d in dates)
