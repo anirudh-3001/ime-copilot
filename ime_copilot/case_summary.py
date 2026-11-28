@@ -210,8 +210,8 @@ def _add_itemized_rows(engine, case_id: str, ledger: dict, index_dir=None) -> No
     from .rag.service import load_case
     pages, services = load_case(engine, case_id)
     rows = itemized_bill_lines(pages, services)
-    if index_dir is not None:
-        rows = attribute_providers(rows, load_catalog(index_dir, case_id))
+    entries = load_catalog(index_dir, case_id) if index_dir is not None else {}
+    rows = attribute_providers(list(services) + rows, entries, {p.page_no: p for p in pages})[len(services):]
     for s in rows:
         ledger["services"].append({"date_of_service": s.date_of_service, "cpt": s.cpt, "modifier": s.modifier,
                                    "units": s.units, "billed_amount": s.billed_amount, "provider": s.provider,
@@ -227,7 +227,8 @@ def _catalog_for(engine, case_id: str, case: dict, ledger: dict, index_dir) -> d
     pages, services = load_case(engine, case_id)
     from .extract.services import itemized_bill_lines
     from .catalog import attribute_providers
-    services = attribute_providers(list(services) + itemized_bill_lines(pages, services), entries)
+    services = attribute_providers(list(services) + itemized_bill_lines(pages, services), entries,
+                                   {p.page_no: p for p in pages})
     by_no = {p.page_no: p for p in pages}
     extra = bill_rows(entries, by_no, services)
     doi = ((case.get("details") or {}).get("date_of_injury") or {}).get("value")

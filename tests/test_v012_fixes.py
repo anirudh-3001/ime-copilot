@@ -177,3 +177,27 @@ def test_billing_facts_give_totals_by_provider_after_injury_and_itemized_rows_ge
     assert by.index("Drew Hunter M.D. $31,500.00 (2 lines)") < by.index("VARTEVAN, ALYSHA $1,875.00") \
         < by.index("Precision Integrative Care $1,092.00 (2 lines)")
     assert "FREEDBERG" not in by                                          # before the injury
+
+
+def test_unnamed_bill_rows_take_a_known_name_printed_on_their_page_and_each_provider_cites_its_own_page():
+    from ime_copilot.catalog import attribute_providers
+    from ime_copilot.rag.qa import _resolve_passage_markers, case_facts
+    def row(d, code, amt, prov, page):
+        return ServiceRow(date_of_service=d, cpt=code, units=1, billed_amount=amt, provider=prov,
+                          citation=Citation(page_no=page, quote=f"{d} {code} ${amt:,.2f}"))
+    pages = {1517: Page(page_no=1517, text="PRECISION INTEGRATIVE CARE\nStatement\n3/11/2024 20553 Inject trigger points $546.00"),
+             1525: Page(page_no=1525, text="Precision Integrative Care 5/8/2024 99204 $1,200.00"),
+             1327: Page(page_no=1327, text="Drew Hunter M.D. 5/8/2024 62321 $24,600.00"),
+             1600: Page(page_no=1600, text="Statement with no known name 3/1/2024 97110 $50.00")}
+    rows = [row("2024-05-08", "99204", 1200.0, "Precision Integrative Care", 1525),
+            row("2024-05-08", "62321", 24600.0, "Drew Hunter M.D.", 1327),
+            row("2024-03-11", "20553", 546.0, None, 1517), row("2024-03-01", "97110", 50.0, None, 1600)]
+    rows = attribute_providers(rows, {}, pages)
+    assert [r.provider for r in rows] == ["Precision Integrative Care", "Drew Hunter M.D.",
+                                         "Precision Integrative Care", None]
+    facts = case_facts(rows, {"date_of_injury": {"value": "2024-02-20", "citation": {"page_no": 1, "quote": "DOI"}}})
+    combined = next(i for i, f in enumerate(facts, 1) if f["text"].startswith("Billed by provider"))
+    hunter = next(i for i, f in enumerate(facts, 1) if f["text"].startswith("Billing provider Drew Hunter"))
+    assert facts[combined - 1]["sources"] == [] and "not named on the bill $50.00" in facts[combined - 1]["text"]
+    text, sources, _ = _resolve_passage_markers(f"Hunter billed $24,600.00 [F{hunter}].", [], pages, facts)
+    assert [s.page for s in sources] == [1327]

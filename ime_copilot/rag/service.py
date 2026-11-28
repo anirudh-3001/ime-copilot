@@ -66,10 +66,10 @@ def with_catalog(pages, services, details, index_dir, case_id):
     from ..catalog import bill_rows, catalog_facts, catalog_views, load_catalog
     from ..catalog import attribute_providers
     entries = load_catalog(index_dir, case_id)
-    if not entries:
-        return services, []
     by_no = {p.page_no: p for p in pages}
-    services = attribute_providers(list(services), entries) + bill_rows(entries, by_no, services)
+    if not entries:
+        return attribute_providers(list(services), {}, by_no), []
+    services = attribute_providers(list(services), entries, by_no) + bill_rows(entries, by_no, services)
     doi = ((details or {}).get("date_of_injury") or {}).get("value")
     doi = doi if doi and len(doi) == 10 and doi[4] == "-" else None
     patient = ((details or {}).get("patient_name") or {}).get("value")

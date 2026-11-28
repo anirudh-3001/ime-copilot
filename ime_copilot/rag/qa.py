@@ -470,7 +470,9 @@ def _resolve_passage_markers(answer: str, hits: list[Hit], pages_by_no: dict[int
                     bad += 1
                     continue
                 for page, quote in facts[n[1] - 1]["sources"]:
-                    if len(quote.strip()) < 25 and page in pages_by_no:     # a bare code like "97010": show the row
+                    if page in pages_by_no and (len(quote.strip()) < 25 or not quote_on_page(
+                            Citation(page_no=page, quote=quote), pages_by_no)):
+                        # a bare code like "97010", or a stored quote not found verbatim: show the best row
                         quote = quote_for(pages_by_no[page].text, facts[n[1] - 1]["text"]) or quote
                     if quote_on_page(Citation(page_no=page, quote=quote), pages_by_no):
                         sources.append(SourceRef(page=page, quote=quote))
@@ -563,9 +565,9 @@ def case_facts(services: list[ServiceRow], details: dict) -> list[dict]:
             parts.append(f"provider not named on the bill ${sum(x.billed_amount or 0 for x in unnamed):,.2f} "
                          f"({len(unnamed)} lines)")
         facts.append({"text": ("Billed by provider or facility" + (" from the date of injury on" if doi_iso else "")
-                               + ": " + "; ".join(parts)),
-                      "sources": [(g[0].citation.page_no, g[0].citation.quote) for _, g in ranked[:3]]})
-    for key, g in ranked[:8]:
+                               + ": " + "; ".join(parts) + ". (For pages, cite each provider's own fact below.)"),
+                      "sources": []})
+    for key, g in ranked[:15]:
         codes = sorted({x.cpt for x in g})
         facts.append({"text": f"Billing provider {names[key]}: ${sum(x.billed_amount or 0 for x in g):,.2f} on {len(g)} "
                               f"lines from {g[0].date_of_service} to {g[-1].date_of_service} (CPT {', '.join(codes[:8])})",

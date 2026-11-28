@@ -551,14 +551,24 @@ def catalog_facts(views: dict, pages_by_no: dict[int, Page]) -> list[dict]:
     return facts
 
 
-def attribute_providers(rows: list[ServiceRow], entries: dict[int, dict]) -> list[ServiceRow]:
-    """Bill rows without a provider (itemized statements) get the facility, or the provider, that the
-    catalog read on the same page."""
+def attribute_providers(rows: list[ServiceRow], entries: dict[int, dict],
+                        pages_by_no: dict[int, Page] | None = None) -> list[ServiceRow]:
+    """Bill rows without a provider (itemized statements) get a name from their page:
+    1. the facility, or the provider, that the document catalog read on that page;
+    2. otherwise a billing provider or facility already known from this file that is printed on
+       that page (the longest such name, e.g. 'Precision Integrative Care')."""
+    known = {" ".join(r.provider.split()) for r in rows if r.provider and len(r.provider.split()) >= 2}
+    known |= {e["facility"] for e in entries.values() if e.get("facility") and len(e["facility"].split()) >= 2}
+    known_norm = sorted(((normalize(k), k) for k in known), key=lambda kv: -len(kv[0]))
+    page_text: dict[int, str] = {}
     out = []
     for r in rows:
         if not r.provider:
             e = entries.get(r.citation.page_no) or {}
             name = e.get("facility") or (e.get("providers") or [{}])[0].get("name")
+            if not name and pages_by_no and r.citation.page_no in pages_by_no:
+                text = page_text.setdefault(r.citation.page_no, normalize(pages_by_no[r.citation.page_no].text))
+                name = next((k for n, k in known_norm if len(n) >= 8 and n in text), None)
             if name:
                 r = r.model_copy(update={"provider": name})
         out.append(r)
