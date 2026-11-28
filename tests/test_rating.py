@@ -95,7 +95,13 @@ def test_worksheet_findings_and_guidance_are_linked(library, tmp_path):
                 "measure_at_exam": [f"Lumbar range of motion with two inclinometers [G{t53}]", "Straight leg raise [G99]"],
                 "inputs_present": ["MRI findings"], "inputs_missing": ["Inclinometer ROM"],
                 "notes": [f"Report the tables used [G{tips}]"]}],
-                "general": ["Combine values largest first"]})
+                "general": ["Combine values largest first"],
+                "draft_ratings": [
+                    {"label": "Lumbar spine - specific disorder", "value": 7, "scale": "whole person", "factor": None,
+                     "basis": f"Operated disc with residual pain, Table 53 [G{t53}]"},
+                    {"label": "Lumbar spine - range of motion", "value": None, "scale": "whole person",
+                     "basis": "Inclinometer range of motion is not in the records"},
+                    {"label": "Right shoulder", "value": "150", "scale": "upper extremity", "factor": 60, "basis": "x"}]})
         n = re.search(r"\[(\d+)\] \(p\. 3\)", user).group(1)
         return json.dumps({"body_parts": [{"name": "Lumbar spine",
                                            "imaging": [f"MRI lumbar spine [{n}]"],
@@ -115,6 +121,31 @@ def test_worksheet_findings_and_guidance_are_linked(library, tmp_path):
     assert g["notes"][0]["cites"][0]["library"] == "colorado"
     assert out["general"][0]["cited"] is False and out["uncited"] == 2
     assert out["libraries"] == ["colorado", "ama"]
+    d = out["draft_ratings"]
+    assert [r["value"] for r in d] == [7, None, None]                    # 150% isn't a valid percentage
+    assert d[0]["cited"] and "(AMA Guides 3rd Ed. Rev., p. 87)" in d[0]["basis"] and d[0]["source"] == "draft"
+
+
+def test_worksheet_final_value_is_editable_and_saved(tmp_path, monkeypatch):
+    from ime_copilot.rating import _save, load_worksheet, whole_person
+    s = Settings(index_dir=str(tmp_path / "index"), db_url=f"sqlite:///{tmp_path / 'w.db'}")
+    _save(s, "w1", "rating_colorado", {"draft_ratings": [
+        {"label": "Lumbar spine - specific disorder", "value": 7, "scale": "whole person", "factor": None, "source": "draft"},
+        {"label": "Right shoulder - range of motion", "value": 10, "scale": "upper extremity", "factor": 60, "source": "draft"}]})
+    w = load_worksheet(s, "w1", "colorado")
+    assert not w["edited"] and w["whole_person"] == [7, 6] and w["total"] == 13     # 7 combined with 6
+    assert whole_person({"value": 15, "factor": 60}) == 9
+    monkeypatch.setattr(api, "settings", lambda: s)
+    monkeypatch.setattr(api, "_case_or_404", lambda cid: {"case_id": cid})
+    c = TestClient(api.app)
+    rows = w["rows"] + [{"label": "Cervical spine", "value": "5", "scale": "whole person", "source": "user"}]
+    rows[0]["value"], rows[0]["edited"] = 8, True
+    saved = c.put("/cases/w1/rating/colorado/worksheet", json={"rows": rows}).json()
+    assert saved["edited"] and saved["whole_person"] == [8, 6, 5] and saved["total"] == 18   # 8+6 -> 14, +5 -> 18
+    assert load_worksheet(s, "w1", "colorado")["total"] == 18                              # kept on the server
+    assert load_worksheet(s, "w1", "ama")["total"] == 0                                    # tabs are separate
+    back = c.delete("/cases/w1/rating/colorado/worksheet").json()
+    assert not back["edited"] and back["total"] == 13
 
 
 def test_rating_api(library, tmp_path, monkeypatch):

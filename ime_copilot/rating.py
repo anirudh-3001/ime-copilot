@@ -79,10 +79,18 @@ Reply with JSON only:
    "inputs_present": ["<which needed inputs the records already have>"],
    "inputs_missing": ["<which needed inputs are missing from the records>"],
    "notes": ["<rules, cautions, validity criteria, apportionment or reporting requirements> [Gn]"]}],
- "general": ["<rules that apply to the whole rating, e.g. combining values, rounding, reporting> [Gn]"]}
-Rules: cite the reference passage for every rule, table or method with [Gn]; never invent table
-numbers or percentages; do not give the impairment percentage for this patient; that is the
-physician's determination."""
+ "general": ["<rules that apply to the whole rating, e.g. combining values, rounding, reporting> [Gn]"],
+ "draft_ratings": [{"label": "<body part and component, e.g. 'Lumbar spine - specific disorder' or 'Right shoulder - range of motion'>",
+   "value": <impairment percent as a number, or null>,
+   "scale": "<whole person | upper extremity | lower extremity | hand | foot | other>",
+   "factor": <percent that converts this scale to whole person, from the reference, or null when the value is already whole person>,
+   "basis": "<one sentence: which record findings and which table row or rule give this value, or what is missing> [Gn]"}]}
+Rules: cite the reference passage for every rule, table, method and draft value with [Gn]; never
+invent table numbers or percentages. Draft ratings are a starting point that the physician checks
+and edits: give a value only when the records contain the needed findings AND a reference passage
+shows the table value that applies; otherwise set value to null and say in the basis what must be
+measured or found. One draft row per rated component (specific disorder, range of motion,
+neurological deficit), for each injured body part."""
 
 
 def combine(values: list[float]) -> tuple[int, list[str]]:
@@ -98,6 +106,64 @@ def combine(values: list[float]) -> tuple[int, list[str]]:
         steps.append(f"{total}% combined with {v}% = {new}%")
         total = new
     return total, steps
+
+
+def _pct(x) -> float | None:
+    try:
+        v = float(str(x).replace("%", "").strip())
+    except (TypeError, ValueError):
+        return None
+    return v if 0 <= v <= 100 else None
+
+
+def whole_person(row: dict) -> int | None:
+    """A worksheet row's whole-person value: the value, converted with the factor when one is given."""
+    v, f = _pct(row.get("value")), _pct(row.get("factor"))
+    if v is None:
+        return None
+    return int((v * f / 100 if f is not None else v) + 0.5)
+
+
+def worksheet_result(rows: list[dict]) -> dict:
+    wps = [whole_person(r) for r in rows]
+    total, steps = combine([w for w in wps if w])
+    return {"total": total, "steps": steps, "whole_person": wps}
+
+
+def load_worksheet(settings, case_id: str, tab: str) -> dict:
+    """The saved worksheet (the physician's edits) or, if none, the model's draft rows."""
+    saved = load(settings, case_id, f"rating_{tab}_worksheet")
+    guidance = load(settings, case_id, f"rating_{tab}") or {}
+    draft = guidance.get("draft_ratings") or []
+    if saved and isinstance(saved.get("rows"), list):
+        rows, edited = saved["rows"], True
+    else:
+        rows, edited = [dict(r) for r in draft], False
+    return {"rows": rows, "edited": edited, "saved_at": (saved or {}).get("saved_at"),
+            "draft_count": len(draft), **worksheet_result(rows)}
+
+
+def save_worksheet(settings, case_id: str, tab: str, rows: list[dict]) -> dict:
+    import time
+    clean = []
+    for r in rows[:40]:
+        if not isinstance(r, dict):
+            continue
+        label = str(r.get("label") or "").strip()[:120]
+        if not label and _pct(r.get("value")) is None:
+            continue
+        clean.append({"label": label, "value": _pct(r.get("value")), "factor": _pct(r.get("factor")),
+                      "scale": str(r.get("scale") or "").strip()[:30].lower(),
+                      "basis": str(r.get("basis") or "")[:400], "cites": r.get("cites") or [],
+                      "cited": bool(r.get("cited")), "source": r.get("source") if r.get("source") in ("draft", "user") else "user",
+                      "edited": bool(r.get("edited"))})
+    _save(settings, case_id, f"rating_{tab}_worksheet", {"rows": clean, "saved_at": time.strftime("%Y-%m-%d %H:%M")})
+    return load_worksheet(settings, case_id, tab)
+
+
+def reset_worksheet(settings, case_id: str, tab: str) -> dict:
+    _path(settings, case_id, f"rating_{tab}_worksheet").unlink(missing_ok=True)
+    return load_worksheet(settings, case_id, tab)
 
 
 def _path(settings, case_id: str, name: str) -> Path:
@@ -266,6 +332,17 @@ def guide_guidance(tab: str, findings: dict, settings, gateway) -> dict:
             "notes": [item(x) for x in bp.get("notes") or []],
         })
     out["general"] = [item(x) for x in reply.get("general") or []]
+    out["draft_ratings"] = []
+    for r in reply.get("draft_ratings") or []:
+        if not isinstance(r, dict) or not str(r.get("label") or "").strip():
+            continue
+        text, cites, _ = _resolve_guides(str(r.get("basis") or ""), ghits, quote_for)
+        basis = {"text": text, "cites": cites, "cited": bool(cites)}
+        out["draft_ratings"].append({
+            "label": str(r["label"]).strip()[:120], "value": _pct(r.get("value")),
+            "scale": str(r.get("scale") or "whole person").strip()[:30].lower(),
+            "factor": _pct(r.get("factor")), "basis": basis["text"][:400], "cites": basis["cites"],
+            "cited": basis["cited"], "source": "draft"})
     out["reference_pages"] = sorted({label for _, _, _, label in ghits})
     return out
 

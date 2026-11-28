@@ -97,6 +97,50 @@ def test_background_upload_reports_progress_then_answers(case, tmp_path, monkeyp
     assert client.get("/cases/nope/status").status_code == 404
 
 
+def test_several_pdfs_are_joined_into_one_case_in_order(case, tmp_path, monkeypatch):
+    import json as _json
+    from pypdf import PdfReader
+    pdf, _ = case
+    s = Settings(db_url=f"sqlite:///{tmp_path / 'cmb.db'}", ocr="pdftext", storage="local",
+                 local_storage_dir=str(tmp_path / "blobs"), index_dir=str(tmp_path / "index"))
+    monkeypatch.setattr(api, "settings", lambda: s)
+    client = TestClient(api.app)
+    data = pdf.read_bytes()
+    r = client.post("/cases/combine", data={"case_id": "cmb1"},
+                    files=[("files", ("part 1.pdf", data, "application/pdf")), ("files", ("part 2.pdf", data, "application/pdf"))])
+    assert r.status_code == 200, r.text
+    assert r.json()["pages"] == 24 and r.json()["parts"][1] == {"file": "part 2.pdf", "first_page": 13, "last_page": 24}
+    for _ in range(400):
+        st = client.get("/cases/cmb1/status").json()
+        if st["stage"] in ("ready", "error"):
+            break
+        time.sleep(0.05)
+    assert st["stage"] == "ready", st
+    assert st["pages"] == 24
+    assert _json.loads((tmp_path / "index" / "cmb1" / "parts.json").read_text())[0]["file"] == "part 1.pdf"
+    bad = client.post("/cases/combine", data={"case_id": "cmb2"}, files=[("files", ("x.pdf", b"hello", "application/pdf"))])
+    assert bad.status_code == 415
+
+
+def test_jobs_run_one_at_a_time(monkeypatch, tmp_path):
+    import threading
+    from ime_copilot import jobs
+    running, peak, lock = [0], [0], threading.Lock()
+
+    def fake(*a):
+        with lock:
+            running[0] += 1
+            peak[0] = max(peak[0], running[0])
+        time.sleep(0.05)
+        with lock:
+            running[0] -= 1
+    monkeypatch.setattr(jobs, "_run_now", fake)
+    threads = [threading.Thread(target=jobs._run, args=(None, f"q{i}", None, None, None)) for i in range(3)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert peak[0] == 1
+
+
 def test_ask_is_refused_while_processing(monkeypatch, tmp_path):
     s = Settings(db_url=f"sqlite:///{tmp_path / 'x.db'}")
     monkeypatch.setattr(api, "settings", lambda: s)

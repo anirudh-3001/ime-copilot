@@ -193,7 +193,7 @@ def rename_case(case_id: str, display_name: str = Body("", embed=True)) -> dict:
 def rating(case_id: str, tab: str) -> dict:
     """The AMA or Colorado rating worksheet: inputs from the records + guidance from the reference library."""
     from .guides import load_library
-    from .rating import TABS, load
+    from .rating import TABS, load, load_worksheet
     _case_or_404(case_id)
     if tab not in TABS:
         raise HTTPException(status_code=404, detail="Unknown rating tab.")
@@ -203,6 +203,7 @@ def rating(case_id: str, tab: str) -> dict:
             "status": job.get("state") or ("done" if load(s, case_id, f"rating_{tab}") else "not_started"),
             "progress": {"done": job.get("done", 0), "total": job.get("total", 3)}, "error": job.get("error"),
             "findings": load(s, case_id, "rating_findings"), "guidance": load(s, case_id, f"rating_{tab}"),
+            "worksheet": load_worksheet(s, case_id, tab),
             "library_ready": all(load_library(s, lib) for lib in TABS[tab]["libraries"]),
             "model_available": s.provider != "none"}
 
@@ -223,6 +224,73 @@ def prepare_rating(case_id: str, tab: str, refresh_findings: bool = Body(False, 
         (_P(settings().index_dir) / case_id / "rating_findings.json").unlink(missing_ok=True)
     jobs.start_rating(case_id, settings(), tab)
     return {"status": "working"}
+
+
+@app.put("/cases/{case_id}/rating/{tab}/worksheet", dependencies=[Depends(require_key)])
+def save_rating_worksheet(case_id: str, tab: str, rows: list = Body(..., embed=True)) -> dict:
+    """Save the physician's edited rating rows; returns the combined whole-person value."""
+    from .rating import TABS, save_worksheet
+    _case_or_404(case_id)
+    if tab not in TABS:
+        raise HTTPException(status_code=404, detail="Unknown rating tab.")
+    return save_worksheet(settings(), case_id, tab, rows)
+
+
+@app.delete("/cases/{case_id}/rating/{tab}/worksheet", dependencies=[Depends(require_key)])
+def reset_rating_worksheet(case_id: str, tab: str) -> dict:
+    """Drop the edits and go back to the model's draft rows."""
+    from .rating import TABS, reset_worksheet
+    _case_or_404(case_id)
+    if tab not in TABS:
+        raise HTTPException(status_code=404, detail="Unknown rating tab.")
+    return reset_worksheet(settings(), case_id, tab)
+
+
+@app.post("/cases/combine", dependencies=[Depends(require_key)])
+async def upload_combined(files: list[UploadFile] = File(...), case_id: str = Form(...)) -> dict:
+    """Several PDFs of one claim, joined in the order given into one case, then processed in the background."""
+    import io
+    import json as _json
+    from pypdf import PdfReader, PdfWriter
+    s = settings()
+    try:
+        validate_case_id(case_id)
+    except ValueError as err:
+        raise HTTPException(status_code=400, detail=str(err))
+    if jobs.is_running(case_id):
+        raise HTTPException(status_code=409, detail="This case is already being processed.")
+    if not 1 <= len(files) <= 50:
+        raise HTTPException(status_code=400, detail="Choose between 1 and 50 PDF files.")
+    writer, parts, total, start = PdfWriter(), [], 0, 1
+    for f in files:
+        data = await f.read(s.max_upload_mb * 1024 * 1024 + 1)
+        total += len(data)
+        if len(data) > s.max_upload_mb * 1024 * 1024 or total > 4 * s.max_upload_mb * 1024 * 1024:
+            raise HTTPException(status_code=413, detail="The files are too large together.")
+        if not data.startswith(b"%PDF"):
+            raise HTTPException(status_code=415, detail=f"{f.filename} is not a PDF.")
+        try:
+            reader = PdfReader(io.BytesIO(data))
+            n = len(reader.pages)
+            writer.append(reader)
+        except Exception as err:  # noqa: BLE001
+            raise HTTPException(status_code=400, detail=f"{f.filename} could not be read: {err}")
+        parts.append({"file": Path(f.filename or "file.pdf").name, "first_page": start, "last_page": start + n - 1})
+        start += n
+    buf = io.BytesIO()
+    writer.write(buf)
+    data = buf.getvalue()
+    storage = get_storage(s)
+    storage.put(case_key(case_id, "original.pdf"), data, "application/pdf")
+    work = Path(s.local_storage_dir).parent / "uploads"
+    work.mkdir(parents=True, exist_ok=True)
+    path = work / f"{case_id}.pdf"
+    path.write_bytes(data)
+    parts_file = Path(s.index_dir) / case_id / "parts.json"
+    parts_file.parent.mkdir(parents=True, exist_ok=True)
+    parts_file.write_text(_json.dumps(parts, indent=2), encoding="utf-8")
+    jobs.start(path, case_id, s, storage=storage)
+    return {"case_id": case_id, "status": "processing", "parts": parts, "pages": start - 1}
 
 
 @app.get("/cases/{case_id}/pages/{page_no}/image", dependencies=[Depends(require_key)])

@@ -18,7 +18,7 @@ from pathlib import Path
 from .config import Settings
 
 STAGE_LABELS = {
-    "queued": "Waiting to start",
+    "queued": "Waiting: files are processed one at a time",
     "reading": "Reading the PDF text",
     "ocr": "Reading scanned pages (OCR)",
     "analyzing": "Finding bills, diagnoses and duplicate pages",
@@ -31,6 +31,7 @@ STAGE_LABELS = {
 
 _JOBS: dict[str, dict] = {}
 _LOCK = threading.Lock()
+_ONE_AT_A_TIME = threading.Lock()      # several uploads: files are processed one after another
 
 
 def get_job(case_id: str) -> dict | None:
@@ -77,6 +78,14 @@ def start(pdf_path: Path, case_id: str, settings: Settings, storage=None,
 
 
 def _run(pdf_path: Path, case_id: str, settings: Settings, storage, page_range) -> None:
+    from .db import get_engine
+    from .pipeline import process_case, summary
+    from .rag.service import forget, get_qa
+    with _ONE_AT_A_TIME:              # waits in 'queued' while another file is being processed
+        _run_now(pdf_path, case_id, settings, storage, page_range)
+
+
+def _run_now(pdf_path: Path, case_id: str, settings: Settings, storage, page_range) -> None:
     from .db import get_engine
     from .pipeline import process_case, summary
     from .rag.service import forget, get_qa

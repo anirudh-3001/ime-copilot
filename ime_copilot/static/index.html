@@ -66,7 +66,19 @@
     font-size:12.5px; font-weight:600; line-height:1.6; white-space:nowrap; }
   .gref:hover { outline:1px solid var(--ok); }
   table.calc input { width:100%; padding:5px 7px; border:1px solid var(--line); border-radius:7px; background:var(--sunk); color:var(--text); font:inherit; }
-  table.calc td:nth-child(2), table.calc td:nth-child(3) { width:140px; } table.calc td:nth-child(4) { width:110px; }
+  table.calc { width:100%; border-collapse:collapse; } table.calc th { text-align:left; font-size:12px; color:var(--muted); font-weight:600; padding:4px; }
+  table.calc td { padding:4px; vertical-align:top; } table.calc tr.sub td { padding-top:0; border-bottom:1px solid var(--line); }
+  table.calc select { width:100%; padding:5px 7px; border:1px solid var(--line); border-radius:7px; background:var(--sunk); color:var(--text); font:inherit; }
+  table.calc .c-val, table.calc .c-fac { width:76px; } table.calc td.num { white-space:nowrap; font-weight:600; padding-top:10px; }
+  .basis { font-size:12.5px; color:var(--muted); }
+  .final-wpi { display:flex; flex-wrap:wrap; align-items:baseline; gap:6px 14px; padding:12px 14px; border-radius:11px;
+    background:var(--accent-soft); color:var(--accent); margin-bottom:12px; }
+  .final-wpi .fv { font-size:26px; font-weight:700; } .final-wpi .fl { font-weight:600; } .final-wpi .fs { font-size:12.5px; color:var(--muted); }
+  .rowtag { font-size:11px; padding:1px 7px; border-radius:999px; font-weight:600; white-space:nowrap; }
+  .rowtag.draft { background:var(--warn-soft); color:var(--warn); } .rowtag.edited { background:var(--ok-soft); color:var(--ok); }
+  .multi { margin-top:10px; text-align:left; font-size:13px; } .multi ol { margin:6px 0 8px; padding-left:20px; max-height:140px; overflow:auto; }
+  .multi .row { display:flex; gap:6px; flex-wrap:wrap; } .multi input { width:100%; margin:4px 0 8px; padding:6px 8px; border:1px solid var(--line);
+    border-radius:7px; background:var(--sunk); color:var(--text); font:inherit; }
   .calcres { margin-top:10px; } .calcres .total { font-size:16px; margin-bottom:4px; }
   @media (max-width: 760px) { .kv.wide { grid-template-columns:1fr; } }
   details.sec > summary h5 { margin:0; }
@@ -218,9 +230,10 @@
       <div class="local" id="localBadge">Running on this computer</div>
     </div>
     <div class="drop" id="drop">
-      Drop a PDF here
-      <div><button class="btn" id="pick">Choose PDF</button></div>
-      <input type="file" id="file" accept="application/pdf" hidden>
+      Drop PDFs here (one or several)
+      <div><button class="btn" id="pick">Choose PDFs</button></div>
+      <input type="file" id="file" accept="application/pdf" multiple hidden>
+      <div id="multi"></div>
     </div>
     <div id="jobs"></div>
     <div class="key" id="keyBox"><input type="password" id="key" placeholder="API key from .env" aria-label="API key"></div>
@@ -401,14 +414,49 @@ function renderThread() {
 
 /* upload + progress */
 $('pick').onclick = () => $('file').click();
-$('file').onchange = () => { if ($('file').files[0]) upload($('file').files[0]); $('file').value = ''; };
+$('file').onchange = () => { pickFiles([...$('file').files]); $('file').value = ''; };
 const drop = $('drop');
 ['dragenter','dragover'].forEach(e => drop.addEventListener(e, ev => { ev.preventDefault(); drop.classList.add('over'); }));
 ['dragleave','drop'].forEach(e => drop.addEventListener(e, ev => { ev.preventDefault(); drop.classList.remove('over'); }));
-drop.addEventListener('drop', ev => { const f = ev.dataTransfer.files[0]; if (f) upload(f); });
+drop.addEventListener('drop', ev => pickFiles([...ev.dataTransfer.files]));
+
+function caseIdFor(name) {
+  return name.replace(/\.pdf$/i, '').replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 64) || 'case';
+}
+
+function pickFiles(files) {
+  const pdfs = files.filter(f => /\.pdf$/i.test(f.name));
+  if (files.length && !pdfs.length) { jobs.bad = {stage: 'error', error: 'Only PDF files are accepted.'}; renderJobs(); return; }
+  if (pdfs.length === 1) { upload(pdfs[0]); return; }
+  if (!pdfs.length) return;
+  pdfs.sort((a, b) => a.name.localeCompare(b.name, undefined, {numeric: true}));
+  const box = $('multi');
+  const mb = pdfs.reduce((t, f) => t + f.size, 0) / 1048576;
+  box.innerHTML = `<div class="multi"><b>${pdfs.length} PDFs</b> (${mb.toFixed(0)} MB), in this order:
+    <ol>${pdfs.map(f => `<li>${esc(f.name)}</li>`).join('')}</ol>
+    <div class="muted small">Separate cases: each file is its own claim. One case: the files are parts of one claim and are joined in this order.
+      Files are processed one after another, so a long queue can take several hours.</div>
+    <div class="muted small" style="margin-top:6px">Name for the case, if you choose One case:</div>
+    <input id="multiName" value="${esc(caseIdFor(pdfs[0].name))}" aria-label="Name for the combined case" title="Name for the combined case">
+    <div class="row"><button class="btn" id="mSep">Separate cases</button><button class="btn" id="mOne">One case</button>
+      <button class="btn ghost" id="mCancel">Cancel</button></div></div>`;
+  $('mCancel').onclick = () => { box.innerHTML = ''; };
+  $('mSep').onclick = async () => { box.innerHTML = ''; for (const f of pdfs) await upload(f); };
+  $('mOne').onclick = () => { const name = $('multiName').value; box.innerHTML = ''; uploadCombined(pdfs, name); };
+}
+
+async function uploadCombined(files, name) {
+  const id = caseIdFor(name || files[0].name);
+  const mb = files.reduce((t, f) => t + f.size, 0) / 1048576;
+  jobs[id] = {stage: 'uploading', label: `Uploading and joining ${files.length} files (${mb.toFixed(0)} MB)`, done: 0, total: 0};
+  renderJobs(); loadCases();
+  const fd = new FormData(); files.forEach(f => fd.append('files', f)); fd.append('case_id', id);
+  try { await api('/cases/combine', {method: 'POST', body: fd}); poll(id); }
+  catch (e) { jobs[id] = {stage: 'error', error: e.message}; renderJobs(); }
+}
 
 async function upload(f) {
-  const id = f.name.replace(/\.pdf$/i, '').replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 64) || 'case';
+  const id = caseIdFor(f.name);
   if (!/\.pdf$/i.test(f.name)) { jobs[id] = {stage:'error', error:'Only PDF files are accepted.'}; renderJobs(); return; }
   jobs[id] = {stage: 'uploading', label: `Uploading ${(f.size / 1048576).toFixed(0)} MB`, done: 0, total: 0};
   renderJobs(); loadCases();
@@ -835,7 +883,6 @@ let showPreInjury = false;
 
 /* ---------------- AMA / Colorado rating tabs */
 const ratingCache = {};            // `${caseId}|${tab}` -> last response
-const calcRows = {};               // `${caseId}|${tab}` -> [{label, value, factor}]
 let ratingTimer = {};
 
 function combineValues(values) {
@@ -900,7 +947,7 @@ function renderRating(caseId, tab) {
     el.innerHTML = banner + `${d.error ? `<div class="warning">${esc(d.error)}</div>` : ''}
       <p class="muted">Prepares a worksheet: rating inputs found in this file (by body part, with pages), which sections and
       tables of the ${tab === 'colorado' ? 'AMA Guides 3rd Ed. (Revised) and Colorado DOWC rules' : 'AMA Guides'} apply,
-      what to measure at the exam, and a combined-values calculator.</p>
+      what to measure at the exam, and an editable rating worksheet with draft values and the final combined value.</p>
       ${d.library_ready === false ? '<p class="muted small">The reference library will be read first (one time).</p>' : ''}
       <button class="btn rate-go">Prepare worksheet</button>`;
     el.querySelector('.rate-go').onclick = () => startRating(caseId, tab);
@@ -928,13 +975,13 @@ function renderRating(caseId, tab) {
     </div>`).join('') || '<div class="muted">No guidance was produced.</div>';
   const general = g.general.length ? `<div class="bp"><h4 class="bpname">Whole rating</h4><ul>${g.general.map(it => `<li>${guideText(it)}</li>`).join('')}</ul></div>` : '';
 
-  el.innerHTML = banner +
+  el.innerHTML = banner + `<div class="final-wpi">${finalHtml(caseId, tab)}</div>` +
     `${(g.warnings || []).map(w => `<div class="warning">${esc(w)}</div>`).join('')}
     <details class="sec" open><summary><h5 style="display:inline">1. Rating inputs from the records</h5></summary>${records}
       ${f.dropped ? `<p class="muted small">${f.dropped} item(s) without a source in the file were left out.</p>` : ''}</details>
     <details class="sec" open><summary><h5 style="display:inline">2. How to rate it: ${esc(g.title)}</h5></summary>${guidance}${general}
       ${g.uncited ? `<p class="muted small">${g.uncited} statement(s) have no valid Guides citation (marked); check them in the Guides.</p>` : ''}</details>
-    <details class="sec" open><summary><h5 style="display:inline">3. Combined values calculator</h5></summary>${calcHtml(caseId, tab)}</details>
+    <details class="sec" open><summary><h5 style="display:inline">3. Rating worksheet and final value (editable)</h5></summary>${calcHtml(caseId, tab)}</details>
     <div class="badges"><span class="muted small">${esc(g.model || '')} · reference pages read: ${(g.reference_pages || []).length}</span>
       <button class="btn ghost rate-redo">Redo guidance</button><button class="btn ghost rate-reread">Re-read the records</button></div>`;
   el.querySelectorAll('.pg').forEach(b => b.onclick = () => openPage(caseId, +b.dataset.page, b.dataset.quote));
@@ -944,45 +991,116 @@ function renderRating(caseId, tab) {
   wireCalc(el, caseId, tab);
 }
 
+const SCALES = ['whole person', 'upper extremity', 'lower extremity', 'hand', 'foot', 'other'];
+const sheets = {};                 // `${caseId}|${tab}` -> {rows, edited, savedAt, from, dirty}
+
+function sheetFor(caseId, tab) {
+  const key = caseId + '|' + tab, w = (ratingCache[key] || {}).worksheet;
+  if (!sheets[key] || (!sheets[key].dirty && w && sheets[key].from !== w)) {
+    sheets[key] = {rows: ((w && w.rows) || []).map(r => ({...r, value: r.value ?? '', factor: r.factor ?? ''})),
+                   edited: !!(w && w.edited), savedAt: w && w.saved_at, draftCount: (w && w.draft_count) || 0, from: w, dirty: false};
+  }
+  if (!sheets[key].rows.length) sheets[key].rows.push({label: '', value: '', factor: '', scale: 'whole person', source: 'user'});
+  return sheets[key];
+}
+function wpOf(r) {
+  const v = parseFloat(r.value), f = parseFloat(r.factor);
+  return isNaN(v) ? null : Math.round(isNaN(f) ? v : v * f / 100);
+}
+
+function finalHtml(caseId, tab) {
+  const sh = sheetFor(caseId, tab), res = combineValues(sh.rows.map(wpOf).filter(v => v));
+  const has = sh.rows.some(r => wpOf(r) != null);
+  const sched = tab === 'colorado' ? sh.rows.filter(r => /extremity|hand|foot/.test(r.scale || '') && r.value !== '' && r.value != null) : [];
+  const status = !has ? 'No values yet: fill in the worksheet below.'
+    : sh.edited ? `Edited by you${sh.savedAt ? ', saved ' + esc(sh.savedAt) : ''}.` : 'Draft from the model: check and edit each row below.';
+  return `<span class="fl">Final whole-person impairment${tab === 'colorado' ? ' (Colorado)' : ' (AMA Guides)'}</span>
+    <span class="fv">${has ? res.total + '%' : '–'}</span><span class="fs">${status}</span>
+    ${sched.length ? `<span class="fs" style="flex-basis:100%">Scheduled ratings: ${sched.map(r => `${esc(r.label || r.scale)} ${r.value}% of the ${esc(r.scale)}`).join('; ')}</span>` : ''}`;
+}
+
 function calcHtml(caseId, tab) {
-  const key = caseId + '|' + tab;
-  const rows = calcRows[key] = calcRows[key] || [{label: '', value: '', factor: ''}, {label: '', value: '', factor: ''}];
-  return `<p class="muted small">Enter each impairment the physician has determined. For a regional value (e.g. upper extremity), enter the
-    conversion percentage from the Guides' conversion table to get the whole-person value. Values are combined largest first:
-    A + B × (100 − A) / 100, rounded at each step.</p>
-    <table class="calc"><thead><tr><th>Impairment</th><th>Value %</th><th>Convert to whole person (% factor, optional)</th><th>Whole person %</th><th></th></tr></thead>
-    <tbody>${rows.map((r, i) => `<tr data-i="${i}"><td><input class="c-label" value="${esc(r.label)}" placeholder="e.g. Lumbar spine, Table 53 + ROM"></td>
-      <td><input class="c-val" type="number" min="0" max="100" step="1" value="${esc(r.value)}"></td>
-      <td><input class="c-fac" type="number" min="0" max="100" step="1" value="${esc(r.factor)}" placeholder="e.g. 60"></td>
-      <td class="num c-wp"></td><td><button class="btn ghost c-del" title="Remove">✕</button></td></tr>`).join('')}</tbody></table>
-    <button class="btn ghost c-add" style="margin-top:6px">Add impairment</button>
+  const sh = sheetFor(caseId, tab);
+  const opts = cur => SCALES.map(x => `<option${x === (cur || 'whole person') ? ' selected' : ''}>${x}</option>`).join('');
+  return `<p class="muted small">Each row is one rated component (specific disorder, range of motion, neurological deficit) of one body part.
+    The model fills in draft rows from the records and the Guides; every value can be changed, and rows can be added or removed. For an
+    extremity, hand or foot value, enter the conversion percentage from the Guides' conversion table to get the whole-person value
+    (e.g. upper extremity 60, lower extremity 40). Whole-person values are combined largest first: A + B × (100 − A) / 100, rounded at
+    each step. Changes are saved automatically.</p>
+    ${!sh.draftCount && !sh.edited ? '<p class="muted small">No draft values yet for this worksheet: use Redo guidance to have the model fill them in, or enter them yourself.</p>' : ''}
+    <table class="calc"><thead><tr><th>Impairment</th><th>Value %</th><th>Of</th><th>To whole person %</th><th>Whole person</th><th></th><th></th></tr></thead>
+    <tbody>${sh.rows.map((r, i) => {
+      const tag = r.source === 'draft' ? (r.edited ? '<span class="rowtag edited">Edited</span>' : '<span class="rowtag draft">Draft</span>') : '<span class="rowtag edited">Added</span>';
+      const basis = r.basis ? (r.source === 'draft' ? guideText({text: r.basis, cites: r.cites || [], cited: r.cited || r.value === '' || r.value == null}) : esc(r.basis)) : '';
+      return `<tr data-i="${i}"><td><input class="c-label" value="${esc(r.label || '')}" placeholder="e.g. Lumbar spine – specific disorder"></td>
+      <td><input class="c-val" type="number" min="0" max="100" step="1" value="${esc(String(r.value ?? ''))}" placeholder="%"></td>
+      <td><select class="c-scale">${opts(r.scale)}</select></td>
+      <td><input class="c-fac" type="number" min="0" max="100" step="1" value="${esc(String(r.factor ?? ''))}" placeholder="—"></td>
+      <td class="num c-wp"></td><td>${tag}</td><td><button class="btn ghost c-del" title="Remove">✕</button></td></tr>
+      ${basis ? `<tr class="sub"><td colspan="7" class="basis">${basis}</td></tr>` : '<tr class="sub"><td colspan="7"></td></tr>'}`;
+    }).join('')}</tbody></table>
+    <div class="badges" style="margin-top:8px"><button class="btn ghost c-add">Add impairment</button>
+      ${sh.edited ? '<button class="btn ghost c-reset">Reset to the model\'s draft</button>' : ''}<span class="muted small c-saved"></span></div>
     <div class="calcres"></div>`;
 }
 
-function wireCalc(el, caseId, tab) {
+let saveTimer = {};
+function saveSheet(caseId, tab, el) {
   const key = caseId + '|' + tab;
-  const update = () => {
-    const rows = calcRows[key];
-    el.querySelectorAll('table.calc tbody tr').forEach(tr => {
-      const r = rows[+tr.dataset.i];
-      r.label = tr.querySelector('.c-label').value; r.value = tr.querySelector('.c-val').value; r.factor = tr.querySelector('.c-fac').value;
-      const v = parseFloat(r.value), fac = parseFloat(r.factor);
-      r.wp = isNaN(v) ? null : Math.round(isNaN(fac) ? v : v * fac / 100);
-      tr.querySelector('.c-wp').textContent = r.wp == null ? '' : r.wp + '%';
+  clearTimeout(saveTimer[key]);
+  saveTimer[key] = setTimeout(async () => {
+    const sh = sheets[key];
+    try {
+      const w = await api(`/cases/${encodeURIComponent(caseId)}/rating/${tab}/worksheet`, {method: 'PUT',
+        headers: {'Content-Type': 'application/json'}, body: JSON.stringify({rows: sh.rows})});
+      sh.edited = true; sh.savedAt = w.saved_at; sh.dirty = false; sh.from = w;
+      if (ratingCache[key]) ratingCache[key].worksheet = w;
+      const f = el.querySelector('.final-wpi'); if (f) f.innerHTML = finalHtml(caseId, tab);
+      const t = el.querySelector('.c-saved'); if (t) t.textContent = 'Saved';
+      if (!el.querySelector('.c-reset')) renderRating(caseId, tab);
+    } catch (e) { const t = el.querySelector('.c-saved'); if (t) t.textContent = 'Not saved: ' + e.message; }
+  }, 700);
+}
+
+function wireCalc(el, caseId, tab) {
+  const key = caseId + '|' + tab, sh = sheetFor(caseId, tab);
+  const update = (changed) => {
+    el.querySelectorAll('table.calc tbody tr[data-i]').forEach(tr => {
+      const r = sh.rows[+tr.dataset.i];
+      const vals = {label: tr.querySelector('.c-label').value, value: tr.querySelector('.c-val').value,
+                    scale: tr.querySelector('.c-scale').value, factor: tr.querySelector('.c-fac').value};
+      if (changed && Object.keys(vals).some(k => String(r[k] ?? '') !== String(vals[k]))) r.edited = true;
+      Object.assign(r, vals);
+      const wp = wpOf(r);
+      tr.querySelector('.c-wp').textContent = wp == null ? '' : wp + '%';
     });
-    const res = combineValues(rows.map(r => r.wp || 0));
+    const res = combineValues(sh.rows.map(wpOf).filter(v => v));
     el.querySelector('.calcres').innerHTML = res.total ? `<div class="total">Combined whole-person impairment: <b>${res.total}%</b></div>
       ${res.steps.length ? `<div class="muted small">${res.steps.map(esc).join('<br>')}</div>` : ''}
       <div class="muted small">Check against the Combined Values Chart in the Guides before reporting.</div>` : '';
+    const f = el.querySelector('.final-wpi'); if (f) f.innerHTML = finalHtml(caseId, tab);
+    if (changed) { sh.dirty = true; const t = el.querySelector('.c-saved'); if (t) t.textContent = 'Saving…'; saveSheet(caseId, tab, el); }
   };
-  el.querySelectorAll('table.calc input').forEach(i => i.oninput = update);
-  el.querySelector('.c-add').onclick = () => { calcRows[key].push({label: '', value: '', factor: ''}); renderRating(caseId, tab); };
-  el.querySelectorAll('.c-del').forEach(b => b.onclick = () => {
-    calcRows[key].splice(+b.closest('tr').dataset.i, 1);
-    if (!calcRows[key].length) calcRows[key].push({label: '', value: '', factor: ''});
+  el.querySelectorAll('table.calc input, table.calc select').forEach(i => { i.oninput = () => update(true); i.onchange = () => update(true); });
+  el.querySelector('.c-add').onclick = () => {
+    sh.rows.push({label: '', value: '', factor: '', scale: 'whole person', source: 'user'}); sh.dirty = true;
     renderRating(caseId, tab);
+  };
+  el.querySelectorAll('.c-del').forEach(b => b.onclick = () => {
+    sh.rows.splice(+b.closest('tr').dataset.i, 1); sh.dirty = true;
+    renderRating(caseId, tab); saveSheet(caseId, tab, document.querySelector(`.tabpane[data-pane="${tab}"]`));
   });
-  update();
+  const reset = el.querySelector('.c-reset');
+  if (reset) reset.onclick = async () => {
+    if (!confirm('Drop your edits and go back to the model\'s draft values?')) return;
+    try {
+      const w = await api(`/cases/${encodeURIComponent(caseId)}/rating/${tab}/worksheet`, {method: 'DELETE'});
+      if (ratingCache[key]) ratingCache[key].worksheet = w;
+      delete sheets[key]; renderRating(caseId, tab);
+    } catch (e) { alert(e.message); }
+  };
+  el.querySelectorAll('.basis .gref').forEach(b => b.onclick = () => openGuide(b.dataset.lib, +b.dataset.gid, b.dataset.quote));
+  update(false);
 }
 
 async function openGuide(lib, gid, quote) {
