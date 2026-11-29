@@ -172,3 +172,19 @@ tests/                pipeline tests + Azure tests with fakes
 - **Phase 2:** group pages into documents; tune classification on the de-identified golden set.
 - **Phase 3:** facility, paid amounts, medications, pain scores and functional measures; more bill formats (UB-04, itemized statements).
 - **Phase 5 (suggested early):** rules engine with the first public-source rules (LCD frequency limits, Medicare fee schedule).
+
+
+## Sharing with colleagues (always-on Mac + Tailscale)
+
+1. In `.env`, set an access key: `IME_API_KEY=<long random text>` (e.g. from `openssl rand -hex 16`).
+   Everyone enters it once in the web page. Never commit `.env`.
+2. Keep the Mac awake and restarting after power cuts:
+   `sudo pmset -a sleep 0 disksleep 0 autorestart 1 womp 1`, and turn on automatic login
+   (System Settings > Users & Groups) so the service starts after a restart. Start Ollama at login.
+3. Run it as a service (starts at login, restarts if it stops):
+   `bash scripts/install_service.sh`. Logs: `~/modus_llm/logs/ime-copilot.log`.
+   After `git pull`: `launchctl kickstart -k gui/$(id -u)/com.modus.imecopilot`.
+4. Make it reachable over Tailscale only (not the internet, not the office network):
+   `tailscale serve --bg 8000` gives `https://<mac-name>.<tailnet>.ts.net`.
+   Give a colleague access by sharing this machine from the Tailscale admin console
+   (Machines > ... > Share) or by inviting them to the tailnet.
