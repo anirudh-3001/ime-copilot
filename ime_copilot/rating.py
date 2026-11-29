@@ -87,10 +87,20 @@ Reply with JSON only:
    "basis": "<one sentence: which record findings and which table row or rule give this value, or what is missing> [Gn]"}]}
 Rules: cite the reference passage for every rule, table, method and draft value with [Gn]; never
 invent table numbers or percentages. Draft ratings are a starting point that the physician checks
-and edits: give a value only when the records contain the needed findings AND a reference passage
-shows the table value that applies; otherwise set value to null and say in the basis what must be
-measured or found. One draft row per rated component (specific disorder, range of motion,
-neurological deficit), for each injured body part."""
+and edits. One draft row per rated component (specific disorder, range of motion, neurological
+deficit), for each injured body part:
+- Specific disorder (spine): pick the Table 53 row the records support (diagnosis, imaging, surgery,
+  months of documented pain and rigidity) and copy that row's percent for the region; name the row
+  (e.g. 'Table 53 II-B') and the record findings it rests on.
+- Range of motion: when the records contain measurements, read each motion's percent from the
+  range-of-motion table for that region and add them for the region as the table says; begin the
+  basis with 'Estimate from the records' measurements' and say they must be repeated at the exam as
+  the reference requires (e.g. dual inclinometers, validity checks). Normal or within-functional-limits
+  motion gives 0.
+- Give a value only when a reference passage shows the table value that applies; otherwise set value
+  to null and say in the basis what must be measured or found.
+- Never add two impairments together yourself unless the reference says to add; the worksheet
+  combines the rows."""
 
 
 def combine(values: list[float]) -> tuple[int, list[str]]:
@@ -106,6 +116,22 @@ def combine(values: list[float]) -> tuple[int, list[str]]:
         steps.append(f"{total}% combined with {v}% = {new}%")
         total = new
     return total, steps
+
+
+# Printed pages of the AMA Guides 3rd Ed. (Revised) that hold the tables a spine rating is read from:
+# Table 53 (specific disorders, p. 80) and the range-of-motion tables (Tables 55-61). They are given
+# to the model whole, so draft values come from the table itself rather than from text about it.
+TABLE_PAGES = [
+    (("cervical", "neck"), [80, 88, 90]),
+    (("thoracic", "mid back", "upper back"), [80, 96]),
+    (("lumbar", "low back", "lumbosacral"), [80, 98]),
+]
+PROMPT_CHAR_BUDGET = 38000             # reference text per request: fits a 16k-token context with the reply
+
+
+def table_pages_for(body_part: str) -> list[int]:
+    name = body_part.lower()
+    return sorted({p for words, pages in TABLE_PAGES if any(w in name for w in words) for p in pages})
 
 
 def _pct(x) -> float | None:
@@ -266,12 +292,26 @@ def guide_guidance(tab: str, findings: dict, settings, gateway) -> dict:
                                    "'python -m ime_copilot guides'.")
         return out
     parts = findings.get("body_parts") or [{"name": "Injured body parts"}]
-    per_part = max(3, 18 // max(1, len(parts)))
+    per_part = max(3, 14 // max(1, len(parts)))
     ghits, seen = [], set()
+    from .rag.index import Hit, Passage
+    if "ama" in indexes:                     # the rating tables themselves, whole pages
+        idx = indexes["ama"]
+        wanted = sorted({p for bp in parts[:6] for p in table_pages_for(bp["name"])})
+        for printed in wanted:
+            for gid, meta in idx.meta.items():
+                if meta.get("printed_page") == printed and (len(meta.get("text", "")) > 200) and ("ama", -gid) not in seen:
+                    seen.add(("ama", -gid))
+                    ghits.append(("ama", Hit(passage=Passage(pid=-gid, page_no=gid, text=meta["text"]), score=1.0),
+                                  meta, cite_label("ama", meta)))
+    pinned_gids = {h.passage.page_no for lib, h, _, _ in ghits}
     for bp in parts[:6]:
         name = bp["name"]
         queries = [f"{name} impairment evaluation", f"{name} range of motion measurement table impairment",
                    f"{name} specific disorders diagnosis table percent"]
+        if "shoulder" in name.lower() or "extremity" in name.lower() or "arm" in name.lower():
+            queries += [f"{name} flexion extension abduction adduction rotation impairment of the upper extremity",
+                        "relationship of impairment of the upper extremity to impairment of the whole person"]
         if tab == "colorado":
             queries += [f"{name} impairment rating tips Colorado", f"{name} rating example case"]
         taken = 0
@@ -279,7 +319,7 @@ def guide_guidance(tab: str, findings: dict, settings, gateway) -> dict:
             for lib, idx in indexes.items():
                 for h in idx.search(q, k=3):
                     key = (lib, h.passage.pid)
-                    if key in seen or taken >= per_part:
+                    if key in seen or taken >= per_part or (lib == "ama" and h.passage.page_no in pinned_gids):
                         continue
                     seen.add(key)
                     meta = idx.meta[h.passage.page_no]
@@ -301,6 +341,14 @@ def guide_guidance(tab: str, findings: dict, settings, gateway) -> dict:
     if not ghits:
         out["warnings"].append("No reference passages were found, so no guidance was written.")
         return out
+    kept, used = [], 0
+    for g in ghits:                          # tables first, then search results, within the context budget
+        size = len(g[1].passage.text) + 60
+        if used + size > PROMPT_CHAR_BUDGET and kept:
+            continue
+        kept.append(g)
+        used += size
+    ghits = kept
     passages = "\n\n".join(f"[G{i}] ({label})\n{h.passage.text}" for i, (_, h, _, label) in enumerate(ghits, 1))
     user = f"RATING INPUTS FROM THE RECORDS:\n" + "\n".join(inputs) + f"\n\nREFERENCE PASSAGES:\n{passages}"
     try:

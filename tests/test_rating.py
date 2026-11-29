@@ -43,6 +43,9 @@ def library(tmp_path):
         "surgery with residual pain is rated from this table." + FILLER,
         "254 GUIDES TO THE EVALUATION OF PERMANENT IMPAIRMENT\nCombined Values Chart. Combine the larger value with "
         "the smaller value." + FILLER])
+    _pdf(guides / "AMA" / "guides part 2.pdf", [
+        "THE MUSCULOSKELETAL SYSTEM 98\nTable 60. Impairment Due to Abnormal Motion of the Lumbar Region. True lumbar "
+        "flexion angle 45 degrees retained: 5 percent whole person." + FILLER])
     _pdf(guides / "Colorado" / "curriculum.pdf", [
         "Impairment Rating Tips (Desk Aid 11)\nLumbar spine: the physician must report the tables used and range of "
         "motion validity." + FILLER + "\n12"])
@@ -68,9 +71,9 @@ def test_printed_page_numbers():
 
 def test_library_is_built_deduplicated_and_labelled(library):
     s, counts = library
-    assert counts == {"colorado": 1, "ama": 3}                  # the copied curriculum is indexed once
+    assert counts == {"colorado": 1, "ama": 4}                  # the copied curriculum is indexed once
     ama = load_library(s, "ama")
-    assert [p["printed_page"] for p in ama] == [86, 87, 254]
+    assert [p["printed_page"] for p in ama] == [86, 87, 254, 98]
     assert cite_label("ama", ama[1]) == "AMA Guides 3rd Ed. Rev., p. 87"
     assert cite_label("colorado", load_library(s, "colorado")[0]) == "curriculum, p. 12"
     again = build_libraries(s)                                    # second run reuses what was read
@@ -114,6 +117,7 @@ def test_worksheet_findings_and_guidance_are_linked(library, tmp_path):
     assert bp["diagnoses"] == [] and findings["dropped"] == 1      # no source: left out
     out = guide_guidance("colorado", findings, s, gw)
     assert "Lumbar spine" in prompts["guide"] and "MRI lumbar spine" in prompts["guide"]
+    assert "Table 60. Impairment Due to Abnormal Motion of the Lumbar Region" in prompts["guide"]   # pinned table page
     g = out["body_parts"][0]
     assert g["method"]["cited"] and g["method"]["cites"][0]["label"] == "AMA Guides 3rd Ed. Rev., p. 87"
     assert "(AMA Guides 3rd Ed. Rev., p. 87)" in g["method"]["text"] and "[G" not in g["method"]["text"]
